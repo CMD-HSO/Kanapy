@@ -488,7 +488,7 @@ class Microstructure(object):
             self.mesh.grain_phase_dict[0] = grain_store
 
     def generate_orientations(self, data, ang=None, omega=None, Nbase=5000,
-                              hist=None, shared_area=None, iphase=None, verbose=False):
+                              hist=None, shared_area=None, iphase=None, verbose=False, **kwargs):
         """
         Generate orientations for grains in a representative volume element (RVE)
         to achieve a desired crystallographic texture
@@ -580,10 +580,12 @@ class Microstructure(object):
             if isinstance(data, EBSDmap):
                 if iphase is None or iphase == ip:
                     if gba is not None and not MTEX:
-                        logging.warning('Shared are is currently only available in kanapy-mtex.\n'
+                        logging.warning('Shared GB area (option: gba) is currently only available in kanapy-mtex.\n'
                                         'This option will be ignored.')
                         gba = None
-                    ori_rve = data.calcORI(ngr, iphase=ip, shared_area=gba)
+                    allowed = ["res_low", "res_high", "res_step", "lim", "hw_init"]
+                    ori_kwargs = {k: v for k, v in kwargs.items() if k in allowed}
+                    ori_rve = data.calcORI(ngr, iphase=ip, shared_area=gba, verbose=verbose, **ori_kwargs)
                     self.mesh.texture = "ODF"
             elif isinstance(data, str):
                 if data.lower() in ['random', 'rnd']:
@@ -1358,15 +1360,11 @@ class Microstructure(object):
 
         Examples
         --------
-        >>> # Write voxelized RVE input deck with default settings
-        >>> abq_file = rve.write_abq(nodes='voxels')
+        Write voxelized RVE input deck with default settings
+        abq_file = rve.write_abq(nodes='voxels')
 
-        >>> # Write smoothened RVE deck for dual-phase material
-        >>> abq_file = rve.write_abq(nodes='smooth', dual_phase=True, ialloy=alloy_list)
-
-        >>> # Include boundary conditions
-        >>> bc = {'ux': [0, 0.1], 'uy': [0, 0.1]}
-        >>> abq_file = rve.write_abq(nodes='voxels', boundary_conditions=bc)
+        # Write smoothened RVE deck for dual-phase material
+        abq_file = rve.write_abq(nodes='smooth', dual_phase=True, ialloy=alloy_list)
         """
         if nodes is None:
             if self.mesh.nodes_smooth is not None and 'GBarea' in self.geometry.keys():
@@ -1439,6 +1437,7 @@ class Microstructure(object):
         file = os.path.join(path, file)
         periodic = self.rve.periodic
 
+        periodicBC = boundary_conditions["periodic_bc"]
         if not periodic and periodicBC:
             raise ValueError("Periodic boundary conditions cannot be applied to a non-periodic RVE.")
 

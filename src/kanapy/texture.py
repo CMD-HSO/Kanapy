@@ -4,6 +4,7 @@ Tools for analysis of EBSD maps in form of .ang files
 @author: Alexander Hartmaier, Abhishek Biswas, ICAMS, Ruhr-Universität Bochum
 """
 import logging
+import warnings
 import numpy as np
 import networkx as nx
 import json
@@ -28,11 +29,6 @@ from abc import ABC
 from pathlib import Path
 from collections import Counter, defaultdict
 from typing import Any, Sequence, Union, Dict, Tuple, List
-
-
-
-
-
 
 
 def get_distinct_colormap(N, cmap='prism'):
@@ -307,7 +303,7 @@ def summarize_labels(label_array, rotations, wanted_labels=None):
     return nodes
 
 
-def build_graph_from_labeled_pixels(label_array, emap, phase, connectivity=8):
+def build_graph_from_labeled_pixels(label_array, rot, sym, dx, dy, connectivity=8):
     """
     Build a graph representation of a microstructure from labeled pixels
 
@@ -344,12 +340,12 @@ def build_graph_from_labeled_pixels(label_array, emap, phase, connectivity=8):
     - The function preserves the shape and indices of `label_array`
     """
     # t1 = time.time()
-    nodes = summarize_labels(label_array, emap.rotations.data)
+    nodes = summarize_labels(label_array, rot)
     # t2 = time.time()
     # print(f'Time for extracting nodes: {t2 - t1}')
     # print(f'Building microstructure graph with {len(nodes)} nodes (grains).')
-    G = nx.Graph(label_map=label_array, symmetry=emap.phases.point_groups[phase],
-                 dx=emap.dx, dy=emap.dy)
+    G = nx.Graph(label_map=label_array, symmetry=sym,
+                 dx=dx, dy=dy)
     G.add_nodes_from(nodes)
     # t3 = time.time()
     # print(f'Time for building graph: {t3 - t2}')
@@ -810,7 +806,7 @@ def find_orientations_fast(ori1: Orientation, ori2: Orientation, tol: float = 1e
 
 def texture_reconstruction(ns, ebsd=None, ebsdfile=None, orientations=None,
                           grainsfile=None, grains=None, kernel=None, kernel_halfwidth=5,
-                          res_low=5, res_high=25, res_step=2, lim=5, verbose=False):
+                          res_low=5, res_high=25, res_step=2, lim=5, hw_init=None, verbose=False):
     """
     Reconstruct a reduced ODF from EBSD or orientation data
 
@@ -923,7 +919,7 @@ def texture_reconstruction(ns, ebsd=None, ebsdfile=None, orientations=None,
 
     ero = 10.
     e_mod = []
-    hw_stored = None
+    hw_stored = hw_init
     for hw in np.arange(res_low, res_high + res_step, res_step):
         # Step 2: create equispaced grid of orientations
         S3G = get_sample_fundamental(resolution=hw, point_group=cs)  # resolution in degrees! ori.SS not considered
@@ -1007,6 +1003,8 @@ def texture_reconstruction(ns, ebsd=None, ebsdfile=None, orientations=None,
         if len(e_mod) - np.argmin(e_mod) > lim:
             break
     orired_f = orired_f.in_euler_fundamental_region()
+    if verbose:
+        print(f'Final resolution: {res}, reduced HW: {np.degrees(odfred_f.halfwidth)}°')
     return orired_f, odfred_f, ero, res
 
 
@@ -1648,7 +1646,7 @@ class EBSDmap:
                  hist=None, plot=None):
 
 
-        def reassign(pix, ori, phid, bads):
+        def _reassign(pix, ori, phid, bads):
             """
             Reassign the orientation of a pixel based on neighboring pixels of the same phase.
 
@@ -1683,6 +1681,52 @@ class EBSDmap:
             else:
                 bads.add(pix)  # no valid neighbor found add pix again to list
 
+        def _plot_hex_rgb(xy, rgb, dx, dy=None, ax=None):
+            """
+            xy  : (N,2) array of pixel centers
+            rgb : (N,3) array, either 0..255 or 0..1
+            dx  : horizontal pixel spacing (hex width)
+            dy  : vertical row spacing (optional).
+                  If None, assumed dy = sqrt(3)/2 * dx (pointy-top hex)
+            """
+            if dy is None:
+                dy = np.sqrt(3) / 2 * dx
+
+            if ax is None:
+                fig, ax = plt.subplots(figsize=(6, 6))
+
+            # normalize rgb if needed
+            rgb = np.asarray(rgb)
+            if rgb.max() > 1.0:
+                rgb = rgb / 255.0
+
+            # hex geometry (pointy-top)
+            r = dx / 2.0
+            h = dy
+
+            # 6 vertices relative to center
+            angles = np.deg2rad([30, 90, 150, 210, 270, 330])
+            verts_unit = np.column_stack([r * np.cos(angles),
+                                          r * np.sin(angles)])
+
+            # build polygon list
+            polys = [xy[i] + verts_unit for i in range(len(xy))]
+
+            coll = PolyCollection(polys,
+                                  facecolors=rgb,
+                                  edgecolors='none',
+                                  linewidths=0)
+
+            ax.add_collection(coll)
+
+            ax.set_aspect('equal')
+            ax.autoscale_view()
+            ax.set_xlabel("x")
+            ax.set_ylabel("y")
+            plt.show()
+
+            return ax
+
         # interpret parameters
         if plot is not None:
             show_plot = plot
@@ -1699,20 +1743,36 @@ class EBSDmap:
         self.sh_x, self.sh_y = self.emap.shape  # shape of EBSD map in pixels
         self.dx, self.dy = self.emap.dx, self.emap.dy  # distance in micron b/w pixels
         self.npx = self.emap.size  # total number of pixels in EBSD map
-        if self.sh_x * self.sh_y != self.npx:
-            raise ValueError(f"Size of map ({self.npx} px) does not match its shape: {self.sh_x, self.sh_y}")
-
         # determine number of phases and generate histogram
-        Nphase = len(self.emap.phases.ids)  # number of phases
-        offs = 0 if 0 in self.emap.phases.ids else 1  # in CTX maps, there is no phase "0"
-        phist = np.histogram(self.emap.phase_id, Nphase + offs)
-        print(f'Imported EBSD map with {len(self.emap.phases.ids)} phases.')
+        phs = self.emap.phases.ids
+        Nphase = len(phs)  # number of phases
+        phist = np.histogram(self.emap.phase_id, Nphase)
+        offs = 0 if 0 in phs else 1  # in CTX maps, there is no phase "0"
+        print(f'Imported EBSD map with {Nphase} phases.')
+        if self.sh_x * self.sh_y != self.npx:
+            #if self.sh_x * self.sh_y != self.npx * 2:
+            #    raise ValueError('Shape mismatch between sh_x and sh_y!')
+            from matplotlib.collections import PolyCollection
+            from .ebsd_hex_grid import resample_ebsd_to_rect_grid
+            hex_map = True
+            self.npx = self.sh_x * self.sh_y
+            logging.warning(f"Size of map ({self.npx} px) does not match its shape: {self.sh_x, self.sh_y}"
+                            f"\nAssuming staggered hex grid of EBSD map")
+            xy = np.stack([self.emap.x, self.emap.y]).T
+        else:
+            hex_map = False
+            ori_q = None
+            xy = None
+            resample_ebsd_to_rect_grid = None
 
         # read phase names and calculate volume fractions and plots if active
-        for n_ph, ind in enumerate(self.emap.phases.ids):
+        for n_ph, ind in enumerate(phs):
             if ind == -1:
                 continue
-            vf = phist[0][n_ph + offs] / self.npx
+            ih = np.searchsorted(phist[1], ind, side='right') - 1
+            if ind == phist[1][-1]:
+                ih -= 1
+            vf = phist[0][ih] / self.emap.size
             if vf < vf_min:
                 continue
             data = dict()  # initialize data dictionary
@@ -1725,18 +1785,50 @@ class EBSDmap:
             data['delta_y'] = self.dy
 
             # generate phase-specific orientations
-            ori_e = self.emap[self.emap.phase_id == ind].orientations.in_euler_fundamental_region()
+            if hex_map:
+                if 'ci' in self.emap.prop.keys():
+                    val_ci = self.emap.prop['ci']
+                else:
+                    val_ci = np.zeros(self.npx)
+                ipf_key = ox_plot.IPFColorKeyTSL(self.emap.phases[ind].point_group.laue)
+                mask = self.emap.phase_id == ind
+                ori_e = Orientation.from_euler(self.emap[mask].orientations.in_euler_fundamental_region())
+                ori_q = np.stack([ori_e.a, ori_e.b, ori_e.c, ori_e.d]).T
+                rgb_val = ipf_key.orientation2color(ori_e)
+                ax = _plot_hex_rgb(xy, rgb_val, self.dx, self.dy)
+                xg, yg, phase_g, ci_g, quat_g = \
+                    resample_ebsd_to_rect_grid(xy[self.emap.is_indexed],
+                                               self.emap.phase_id[self.emap.is_indexed],
+                                               ori_q,
+                                               val_ci[self.emap.is_indexed],
+                                               nx=self.sh_y, ny=self.sh_x)
+                # get Euler Angles
+                q_flat = quat_g.reshape(-1, 4)
+                # remove NaNs
+                mask = ~np.isnan(q_flat[:, 0])
+                quat_g = q_flat[mask]
+                ori_e = Orientation(quat_g).in_euler_fundamental_region()
+                pid = phase_g.ravel()
+            else:
+                pid = self.emap.phase_id
+                ori_e = self.emap[pid == ind].orientations.in_euler_fundamental_region()
+                ci_g = None
+                quat_g = None
+
             data['ori'] = Orientation.from_euler(ori_e)
             data['cs'] = self.emap.phases[ind].point_group.laue
             # assign bad pixels to one neighbor
             # identify non-indexed pixels and pixels with low confidence index (CI)
             if 'ci' in self.emap.prop.keys():
-                val = self.emap.prop['ci']
+                if hex_map:
+                    val = ci_g.ravel()
+                else:
+                    val = self.emap.prop['ci']
                 if len(val) == self.npx:
                     self.ci_map = val
                 else:
                     self.ci_map = np.zeros(self.npx)
-                    self.ci_map[self.emap.phase_id == 0] = val
+                    self.ci_map[pid == 0] = val
                 bad_pix = set(np.nonzero(val < 0.1)[0])
             else:
                 bad_pix = set()
@@ -1746,7 +1838,7 @@ class EBSDmap:
                 nbad = len(bad_pix)
                 while len(bad_pix) > 0 and niter < 2 * nbad:
                     bp = bad_pix.pop()
-                    reassign(bp, data['ori'], self.emap.phase_id, bad_pix)
+                    _reassign(bp, data['ori'], pid, bad_pix)
                     niter += 1
                 print(f'After {niter} loops: number of bad pixels: {len(bad_pix)}')
 
@@ -1756,7 +1848,7 @@ class EBSDmap:
                 bmap = val
             else:
                 bmap = np.zeros(self.npx)
-                bmap[self.emap.phase_id == ind] = val
+                bmap[pid == ind] = val
             data['mo_map'] = bmap
 
             # Get IPF colors
@@ -1765,7 +1857,7 @@ class EBSDmap:
                 rgb_val = ipf_key.orientation2color(data['ori'])
             else:
                 rgb_val = np.zeros((self.npx, 3))
-                rgb_val[self.emap.phase_id == ind, :] = ipf_key.orientation2color(data['ori'])
+                rgb_val[pid == ind, :] = ipf_key.orientation2color(data['ori'])
             data['rgb_im'] = np.reshape(rgb_val, (self.sh_x, self.sh_y, 3))
 
             # generate map with grain labels
@@ -1776,7 +1868,11 @@ class EBSDmap:
 
             # build and visualize graph of unfiltered map
             print('Building microstructure graph.')
-            ms_graph = build_graph_from_labeled_pixels(labels, self.emap, n_ph)
+            if hex_map:
+                rot = quat_g
+            else:
+                rot = self.emap.rotations.data
+            ms_graph = build_graph_from_labeled_pixels(labels, rot, data['cs'], self.dx, self.dy)
             ms_graph.name = 'Graph of microstructure'
             print('Starting to simplify microstructure graph.')
 
@@ -1962,7 +2058,7 @@ class EBSDmap:
         return
 
     def calcORI(self, Ng, iphase=0, shared_area=None, nbins=12,
-                res_low=5, res_high=25, res_step=2, lim=5,
+                res_low=5, res_high=25, res_step=2, lim=5, hw_init=None,
                 verbose=False, full_output=False):
         """
         Estimate optimum kernel half-width and produce reduced set of
@@ -1988,7 +2084,7 @@ class EBSDmap:
         ms = self.ms_data[iphase]
         orired, odfred, ero, res = texture_reconstruction(Ng, orientations=ms['ori'],
                                                           res_low=res_low, res_high=res_high,
-                                                          res_step=res_step, lim=lim,
+                                                          res_step=res_step, lim=lim, hw_init=hw_init,
                                                           verbose=verbose)
 
         if shared_area is None:
@@ -2192,12 +2288,14 @@ class EBSDmap:
         # plot EBSD maps for all phase
         # set pixels of other phases to black
         for data in self.ms_data:
-            fig = self.emap.plot(
+            fig = plt.figure(figsize=(12, 8))
+            plt.imshow(data['rgb_im'].reshape((self.sh_x, self.sh_y, 3)))
+            """fig = self.emap.plot(
                 data['rgb_im'].reshape(self.npx, 3),
                 return_figure=True,
                 figure_kwargs={"figsize": (12, 8)},
-            )
-            fig.show()
+            )"""
+            plt.show()
 
     def plot_grains(self, N=5):
         """
@@ -2370,7 +2468,7 @@ def createOriset(num, ang, omega, hist=None, shared_area=None,
     ori_red, odfred, ero, res = texture_reconstruction(num, orientations=ori,
                                                    kernel_halfwidth=omega,
                                                    res_low=res_low, res_high=res_high,
-                                                   res_step=res_step, lim=lim,
+                                                   res_step=res_step, lim=lim, hw_init=hw_init,
                                                    verbose=verbose)
     if hist is None:
         if full_output:
@@ -2445,6 +2543,8 @@ def segment_microstructure(
     print_topk_rag: int = 10,
     tiny_cutoff: int = 5,
     verbose: bool = True,
+    log_path: str | None = None,
+    progress: bool = False,
 ) -> None:
     """
     Segment all snapshots in a  microstructure JSON in-place.
@@ -2484,391 +2584,433 @@ def segment_microstructure(
     None
         Updates the JSON file in-place.
     """
+    import warnings
+    warnings.filterwarnings(
+        "ignore",
+        category=np.exceptions.ComplexWarning,
+        module=r"quaternion(\.|$)",
+    )
+    # optional tqdm import only when needed (avoids hard dependency)
+    pbar = None
+    if progress:
+        try:
+            from tqdm.auto import tqdm
+        except Exception as e:
+            raise ImportError(
+                "progress=True requires tqdm. Install it via `pip install tqdm` or disable progress."
+            ) from e
+
+    # open Log file if requested (append mode) and route _p() to it
+    log_fh = None
+    if log_path is not None:
+        log_fh = open(log_path, "a", encoding="utf-8")
 
     def _p(*args):
-        if verbose:
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(*args, file=log_fh, flush=True)
+        else:
             print(*args)
 
-    # -----------------------------
-    # helpers: union-find
-    # -----------------------------
-    def _uf_find(parent: np.ndarray, x: int) -> int:
-        while parent[x] != x:
-            parent[x] = parent[parent[x]]
-            x = parent[x]
-        return x
+    try:
+        # -----------------------------
+        # helpers: union-find
+        # -----------------------------
+        def _uf_find(parent: np.ndarray, x: int) -> int:
+            while parent[x] != x:
+                parent[x] = parent[parent[x]]
+                x = parent[x]
+            return x
 
-    def _uf_union(parent: np.ndarray, rank: np.ndarray, a: int, b: int) -> bool:
-        ra, rb = _uf_find(parent, a), _uf_find(parent, b)
-        if ra == rb:
-            return False
-        if rank[ra] < rank[rb]:
-            parent[ra] = rb
-        elif rank[ra] > rank[rb]:
-            parent[rb] = ra
-        else:
-            parent[rb] = ra
-            rank[ra] += 1
-        return True
+        def _uf_union(parent: np.ndarray, rank: np.ndarray, a: int, b: int) -> bool:
+            ra, rb = _uf_find(parent, a), _uf_find(parent, b)
+            if ra == rb:
+                return False
+            if rank[ra] < rank[rb]:
+                parent[ra] = rb
+            elif rank[ra] > rank[rb]:
+                parent[rb] = ra
+            else:
+                parent[rb] = ra
+                rank[ra] += 1
+            return True
 
-    # -----------------------------
-    # Load JSON
-    # -----------------------------
-    _p("=== LOAD JSON ===")
-    with open(json_path, "r") as f:
-        data = json.load(f)
+        # -----------------------------
+        # Load JSON
+        # -----------------------------
+        _p("=== LOAD JSON ===")
+        with open(json_path, "r") as f:
+            data = json.load(f)
 
-    if "microstructure" not in data:
-        raise KeyError("Top-level key 'microstructure' not found.")
+        if "microstructure" not in data:
+            raise KeyError("Top-level key 'microstructure' not found.")
 
-    micro = data["microstructure"]
-    n_snaps = len(micro)
-    if n_snaps < 2:
-        _p("Nothing to do: only one snapshot found.")
-        return
+        micro = data["microstructure"]
+        n_snaps = len(micro)
+        if n_snaps < 2:
+            _p("Nothing to do: only one snapshot found.")
+            return
 
-    # Snapshot 0 reference phase mapping
-    snap0 = micro[0]
-    if "grains" not in snap0:
-        raise KeyError("Snapshot 0 must contain 'grains' for phase mapping.")
-    grainid_to_phase = {int(g["grain_id"]): int(g.get("phase_id", 0)) for g in snap0["grains"]}
+        # Snapshot 0 reference phase mapping
+        snap0 = micro[0]
+        if "grains" not in snap0:
+            raise KeyError("Snapshot 0 must contain 'grains' for phase mapping.")
+        grainid_to_phase = {int(g["grain_id"]): int(g.get("phase_id", 0)) for g in snap0["grains"]}
 
-    _p("File:", json_path)
-    _p("Number of snapshots:", n_snaps)
-    _p("Will update snapshots:", list(range(1, n_snaps)))
+        _p("File:", json_path)
+        _p("Number of snapshots:", n_snaps)
+        _p("Will update snapshots:", list(range(1, n_snaps)))
 
-    # -----------------------------
-    # Process each snapshot INC = 1..last
-    # -----------------------------
-    for inc in range(1, n_snaps):
-        _p("\n" + "=" * 90)
-        _p(f"=== PROCESS SNAPSHOT {inc}  time={micro[inc].get('time', None)} ===")
-        _p("=" * 90)
+        # -----------------------------
+        # Process each snapshot INC = 1..last
+        # -----------------------------
+        # optionally wrap iteration with tqdm progress bar
+        it = range(1, n_snaps)
+        if progress:
+            it = tqdm(it, total=max(n_snaps - 1, 0), desc="Segmenting snapshots", leave=True)
 
-        snap = micro[inc]
-        voxels = snap.get("voxels", None)
-        if voxels is None:
-            raise KeyError(f"Snapshot {inc} missing 'voxels'.")
+        for inc in it:
+            _p("\n" + "=" * 90)
+            _p(f"=== PROCESS SNAPSHOT {inc}  time={micro[inc].get('time', None)} ===")
+            _p("=" * 90)
 
-        N = len(voxels)
-        if N == 0:
-            _p(f"Snapshot {inc}: empty voxels; skipping.")
-            continue
+            snap = micro[inc]
+            voxels = snap.get("voxels", None)
+            if voxels is None:
+                raise KeyError(f"Snapshot {inc} missing 'voxels'.")
 
-        # -----------------------------------------------------------------------------
-        # STEP 1 — BUILD VOXEL GRAPH (6-neigh) + MISORIENTATION EDGE WEIGHTS (ORIX)
-        # -----------------------------------------------------------------------------
-        _p("\n=== STEP 1: VOXEL GRAPH + MISORIENTATION (ORIX) ===")
+            N = len(voxels)
+            if N == 0:
+                _p(f"Snapshot {inc}: empty voxels; skipping.")
+                continue
 
-        idx_to_pos = {}
-        eulers = np.empty((N, 3), dtype=float)
-        voxel_vol = np.empty(N, dtype=float)
-        old_gid = np.empty(N, dtype=int)
+            # -----------------------------------------------------------------------------
+            # STEP 1 — BUILD VOXEL GRAPH (6-neigh) + MISORIENTATION EDGE WEIGHTS (ORIX)
+            # -----------------------------------------------------------------------------
+            _p("\n=== STEP 1: VOXEL GRAPH + MISORIENTATION (ORIX) ===")
 
-        for pos, v in enumerate(voxels):
-            ijk = tuple(int(x) for x in v["voxel_index"])  # 1-based indices
-            idx_to_pos[ijk] = pos
-            eulers[pos, :] = np.asarray(v["orientation"], dtype=float)
-            voxel_vol[pos] = float(v["voxel_volume"])
-            old_gid[pos] = int(v["grain_id"])
+            idx_to_pos = {}
+            eulers = np.empty((N, 3), dtype=float)
+            voxel_vol = np.empty(N, dtype=float)
+            old_gid = np.empty(N, dtype=int)
 
-        edges_pos_u = []
-        edges_pos_v = []
+            for pos, v in enumerate(voxels):
+                ijk = tuple(int(x) for x in v["voxel_index"])  # 1-based indices
+                idx_to_pos[ijk] = pos
+                eulers[pos, :] = np.asarray(v["orientation"], dtype=float)
+                voxel_vol[pos] = float(v["voxel_volume"])
+                old_gid[pos] = int(v["grain_id"])
 
-        for (i, j, k), pos in idx_to_pos.items():
-            nbs = [
-                (i - 1, j, k), (i + 1, j, k),
-                (i, j - 1, k), (i, j + 1, k),
-                (i, j, k - 1), (i, j, k + 1),
-            ]
-            for nb in nbs:
-                nb_pos = idx_to_pos.get(nb, None)
-                if nb_pos is None:
+            edges_pos_u = []
+            edges_pos_v = []
+
+            for (i, j, k), pos in idx_to_pos.items():
+                nbs = [
+                    (i - 1, j, k), (i + 1, j, k),
+                    (i, j - 1, k), (i, j + 1, k),
+                    (i, j, k - 1), (i, j, k + 1),
+                ]
+                for nb in nbs:
+                    nb_pos = idx_to_pos.get(nb, None)
+                    if nb_pos is None:
+                        continue
+                    if nb_pos > pos:  # store undirected edge once
+                        edges_pos_u.append(pos)
+                        edges_pos_v.append(nb_pos)
+
+            edges_pos_u = np.asarray(edges_pos_u, dtype=int)
+            edges_pos_v = np.asarray(edges_pos_v, dtype=int)
+            E = len(edges_pos_u)
+
+            _p("N voxels:", N)
+            _p("E edges (6-neigh undirected):", E)
+
+            cs = symmetry.Oh  # cubic m-3m
+            O = Orientation.from_euler(eulers, symmetry=cs, direction="lab2crystal", degrees=False)
+            w_deg = np.asarray(O[edges_pos_u].angle_with(O[edges_pos_v], degrees=True), dtype=float)
+
+            _p("Misorientation (deg): min/mean/max =",
+               float(w_deg.min()), float(w_deg.mean()), float(w_deg.max()))
+            _p("=== STEP 1 COMPLETE ===")
+
+            # -----------------------------------------------------------------------------
+            # STEP 2 — INITIAL CUT + CONNECTED COMPONENTS => INITIAL SEGMENTS
+            # -----------------------------------------------------------------------------
+            _p("\n=== STEP 2: INITIAL CUT SEGMENTATION ===")
+            _p("TH_CUT (deg):", th_cut_deg)
+
+            keep = (w_deg <= th_cut_deg)
+            u = edges_pos_u[keep]
+            v = edges_pos_v[keep]
+            _p("edges kept:", int(keep.sum()), "edges cut:", int((~keep).sum()))
+
+            rows = np.concatenate([u, v])
+            cols = np.concatenate([v, u])
+            vals = np.ones(rows.shape[0], dtype=np.int8)
+            A = coo_matrix((vals, (rows, cols)), shape=(N, N))
+
+            n_seg, labels = connected_components(A, directed=False, connection="weak")
+            sizes = np.bincount(labels, minlength=n_seg)
+            sizes_sorted = np.sort(sizes)[::-1]
+
+            _p("n_initial_segments:", int(n_seg))
+            _p("largest 10 sizes:", sizes_sorted[:10].tolist())
+            _p("smallest 10 sizes:", sizes_sorted[-10:].tolist())
+            _p(f"segments with <= {tiny_cutoff} voxels:", int((sizes <= tiny_cutoff).sum()))
+            _p("=== STEP 2 COMPLETE ===")
+
+            # -----------------------------------------------------------------------------
+            # STEP 3 — BUILD SEGMENT-RAG + MEAN ORIENTATIONS (ORIX)
+            # -----------------------------------------------------------------------------
+            _p("\n=== STEP 3: BUILD SEGMENT-RAG ===")
+            _p("segments:", int(n_seg), "labels min/max:", int(labels.min()), int(labels.max()))
+
+            seg_size = sizes.astype(int)
+
+            seg_mean_O = [None] * n_seg
+            for s in range(n_seg):
+                mask = (labels == s)
+                seg_mean_O[s] = O[mask].mean()
+
+            # Boundary aggregation using voxel edges
+            rag_contact = {}   # (sa,sb)->int
+            rag_miso_sum = {}  # (sa,sb)->float (voxel-edge miso sum)
+
+            for i in range(E):
+                a = int(labels[int(edges_pos_u[i])])
+                b = int(labels[int(edges_pos_v[i])])
+                if a == b:
                     continue
-                if nb_pos > pos:  # store undirected edge once
-                    edges_pos_u.append(pos)
-                    edges_pos_v.append(nb_pos)
+                if a > b:
+                    a, b = b, a
+                key = (a, b)
+                rag_contact[key] = rag_contact.get(key, 0) + 1
+                rag_miso_sum[key] = rag_miso_sum.get(key, 0.0) + float(w_deg[i])
 
-        edges_pos_u = np.asarray(edges_pos_u, dtype=int)
-        edges_pos_v = np.asarray(edges_pos_v, dtype=int)
-        E = len(edges_pos_u)
+            rag_miso_mean = {k: rag_miso_sum[k] / rag_contact[k] for k in rag_contact}
+            _p("segment-RAG edges:", len(rag_contact))
 
-        _p("N voxels:", N)
-        _p("E edges (6-neigh undirected):", E)
+            if print_topk_rag > 0:
+                top_edges = sorted(rag_contact.items(), key=lambda kv: kv[1], reverse=True)[:print_topk_rag]
+                _p(f"\nTop {print_topk_rag} neighbors by boundary contact count:")
+                for (sa, sb), cnt in top_edges:
+                    _p(f"  seg {sa} -- seg {sb} : contacts={cnt}, boundary_mean_miso_deg={rag_miso_mean[(sa, sb)]:.3f}")
 
-        cs = symmetry.Oh  # cubic m-3m
-        O = Orientation.from_euler(eulers, symmetry=cs, direction="lab2crystal", degrees=False)
-        w_deg = np.asarray(O[edges_pos_u].angle_with(O[edges_pos_v], degrees=True), dtype=float)
+            _p("=== STEP 3 COMPLETE ===")
 
-        _p("Misorientation (deg): min/mean/max =",
-           float(w_deg.min()), float(w_deg.mean()), float(w_deg.max()))
-        _p("=== STEP 1 COMPLETE ===")
+            # -----------------------------------------------------------------------------
+            # STEP 4 — MERGE / PRUNE USING UNION-FIND
+            #   Rule A: merge neighbors if mean-orientation miso <= th_merge_deg
+            #   Rule B: absorb tiny components (<= min_voxels) into best neighbor
+            # -----------------------------------------------------------------------------
+            _p("\n=== STEP 4: MERGE / PRUNE SEGMENTS ===")
+            _p("TH_MERGE (deg):", th_merge_deg, "MIN_VOXELS:", min_voxels)
 
-        # -----------------------------------------------------------------------------
-        # STEP 2 — INITIAL CUT + CONNECTED COMPONENTS => INITIAL SEGMENTS
-        # -----------------------------------------------------------------------------
-        _p("\n=== STEP 2: INITIAL CUT SEGMENTATION ===")
-        _p("TH_CUT (deg):", th_cut_deg)
+            parent = np.arange(n_seg, dtype=int)
+            rank = np.zeros(n_seg, dtype=int)
 
-        keep = (w_deg <= th_cut_deg)
-        u = edges_pos_u[keep]
-        v = edges_pos_v[keep]
-        _p("edges kept:", int(keep.sum()), "edges cut:", int((~keep).sum()))
+            # Rule A (UPDATED: require BOTH mean-orientation and boundary mean miso)
+            merge_A = 0
+            for (sa, sb) in rag_contact.keys():
 
-        rows = np.concatenate([u, v])
-        cols = np.concatenate([v, u])
-        vals = np.ones(rows.shape[0], dtype=np.int8)
-        A = coo_matrix((vals, (rows, cols)), shape=(N, N))
+                # 1) mean-orientation misorientation (deg)
+                miso_meanO = float(
+                    np.asarray(seg_mean_O[sa].angle_with(seg_mean_O[sb], degrees=True)).squeeze()
+                )
 
-        n_seg, labels = connected_components(A, directed=False, connection="weak")
-        sizes = np.bincount(labels, minlength=n_seg)
-        sizes_sorted = np.sort(sizes)[::-1]
+                # 2) boundary mean misorientation (deg)
+                boundary_mean_miso = float(rag_miso_mean[(sa, sb)])
 
-        _p("n_initial_segments:", int(n_seg))
-        _p("largest 10 sizes:", sizes_sorted[:10].tolist())
-        _p("smallest 10 sizes:", sizes_sorted[-10:].tolist())
-        _p(f"segments with <= {tiny_cutoff} voxels:", int((sizes <= tiny_cutoff).sum()))
-        _p("=== STEP 2 COMPLETE ===")
+                # Merge only if BOTH are small
+                if (miso_meanO <= th_merge_deg) and (boundary_mean_miso <= th_merge_deg):
+                    if _uf_union(parent, rank, sa, sb):
+                        merge_A += 1
 
-        # -----------------------------------------------------------------------------
-        # STEP 3 — BUILD SEGMENT-RAG + MEAN ORIENTATIONS (ORIX)
-        # -----------------------------------------------------------------------------
-        _p("\n=== STEP 3: BUILD SEGMENT-RAG ===")
-        _p("segments:", int(n_seg), "labels min/max:", int(labels.min()), int(labels.max()))
+            _p("Rule A merges performed:", merge_A)
 
-        seg_size = sizes.astype(int)
+            # Build root members after Rule A
+            root_members = {}
+            for s in range(n_seg):
+                r = _uf_find(parent, s)
+                root_members.setdefault(r, []).append(s)
 
-        seg_mean_O = [None] * n_seg
-        for s in range(n_seg):
-            mask = (labels == s)
-            seg_mean_O[s] = O[mask].mean()
+            # Root sizes
+            root_size = {r: int(sum(seg_size[s] for s in members)) for r, members in root_members.items()}
+            tiny_roots = [r for r, sz in root_size.items() if sz <= min_voxels]
+            _p("tiny components after Rule A:", len(tiny_roots), "roots:", tiny_roots)
 
-        # Boundary aggregation using voxel edges
-        rag_contact = {}   # (sa,sb)->int
-        rag_miso_sum = {}  # (sa,sb)->float (voxel-edge miso sum)
+            # Root mean orientation (ORIX) from voxel sets
+            root_mean_O = {}
+            for r, members in root_members.items():
+                mask = np.isin(labels, members)
+                root_mean_O[r] = O[mask].mean()
 
-        for i in range(E):
-            a = int(labels[int(edges_pos_u[i])])
-            b = int(labels[int(edges_pos_v[i])])
-            if a == b:
-                continue
-            if a > b:
-                a, b = b, a
-            key = (a, b)
-            rag_contact[key] = rag_contact.get(key, 0) + 1
-            rag_miso_sum[key] = rag_miso_sum.get(key, 0.0) + float(w_deg[i])
-
-        rag_miso_mean = {k: rag_miso_sum[k] / rag_contact[k] for k in rag_contact}
-        _p("segment-RAG edges:", len(rag_contact))
-
-        if print_topk_rag > 0:
-            top_edges = sorted(rag_contact.items(), key=lambda kv: kv[1], reverse=True)[:print_topk_rag]
-            _p(f"\nTop {print_topk_rag} neighbors by boundary contact count:")
-            for (sa, sb), cnt in top_edges:
-                _p(f"  seg {sa} -- seg {sb} : contacts={cnt}, boundary_mean_miso_deg={rag_miso_mean[(sa, sb)]:.3f}")
-
-        _p("=== STEP 3 COMPLETE ===")
-
-        # -----------------------------------------------------------------------------
-        # STEP 4 — MERGE / PRUNE USING UNION-FIND
-        #   Rule A: merge neighbors if mean-orientation miso <= th_merge_deg
-        #   Rule B: absorb tiny components (<= min_voxels) into best neighbor
-        # -----------------------------------------------------------------------------
-        _p("\n=== STEP 4: MERGE / PRUNE SEGMENTS ===")
-        _p("TH_MERGE (deg):", th_merge_deg, "MIN_VOXELS:", min_voxels)
-
-        parent = np.arange(n_seg, dtype=int)
-        rank = np.zeros(n_seg, dtype=int)
-
-        # Rule A (UPDATED: require BOTH mean-orientation and boundary mean miso)
-        merge_A = 0
-        for (sa, sb) in rag_contact.keys():
-
-            # 1) mean-orientation misorientation (deg)
-            miso_meanO = float(
-                np.asarray(seg_mean_O[sa].angle_with(seg_mean_O[sb], degrees=True)).squeeze()
-            )
-
-            # 2) boundary mean misorientation (deg)
-            boundary_mean_miso = float(rag_miso_mean[(sa, sb)])
-
-            # Merge only if BOTH are small
-            if (miso_meanO <= th_merge_deg) and (boundary_mean_miso <= th_merge_deg):
-                if _uf_union(parent, rank, sa, sb):
-                    merge_A += 1
-
-        _p("Rule A merges performed:", merge_A)
-
-        # Build root members after Rule A
-        root_members = {}
-        for s in range(n_seg):
-            r = _uf_find(parent, s)
-            root_members.setdefault(r, []).append(s)
-
-        # Root sizes
-        root_size = {r: int(sum(seg_size[s] for s in members)) for r, members in root_members.items()}
-        tiny_roots = [r for r, sz in root_size.items() if sz <= min_voxels]
-        _p("tiny components after Rule A:", len(tiny_roots), "roots:", tiny_roots)
-
-        # Root mean orientation (ORIX) from voxel sets
-        root_mean_O = {}
-        for r, members in root_members.items():
-            mask = np.isin(labels, members)
-            root_mean_O[r] = O[mask].mean()
-
-        # Rule B: absorb each tiny root
-        merge_B = 0
-        for r0 in tiny_roots:
-            r = _uf_find(parent, r0)  # update in case previous unions changed it
-            if r not in root_size:
-                continue
-            if root_size[r] > min_voxels:
-                continue
-
-            best = None  # (miso_root_deg, -contact, nbr_root)
-
-            for (sa, sb), contact in rag_contact.items():
-                ra = _uf_find(parent, sa)
-                rb = _uf_find(parent, sb)
-                if ra == rb:
+            # Rule B: absorb each tiny root
+            merge_B = 0
+            for r0 in tiny_roots:
+                r = _uf_find(parent, r0)  # update in case previous unions changed it
+                if r not in root_size:
                     continue
-                if ra != r and rb != r:
+                if root_size[r] > min_voxels:
                     continue
 
-                nbr = rb if ra == r else ra
+                best = None  # (miso_root_deg, -contact, nbr_root)
 
-                miso_root = float(np.asarray(root_mean_O[r].angle_with(root_mean_O[nbr], degrees=True)).squeeze())
-                score = (miso_root, -int(contact), nbr)
-                if (best is None) or (score < best):
-                    best = score
+                for (sa, sb), contact in rag_contact.items():
+                    ra = _uf_find(parent, sa)
+                    rb = _uf_find(parent, sb)
+                    if ra == rb:
+                        continue
+                    if ra != r and rb != r:
+                        continue
 
-            if best is None:
-                continue
+                    nbr = rb if ra == r else ra
 
-            _, _, nbr_root = best
-            if _uf_union(parent, rank, r, nbr_root):
-                merge_B += 1
+                    miso_root = float(np.asarray(root_mean_O[r].angle_with(root_mean_O[nbr], degrees=True)).squeeze())
+                    score = (miso_root, -int(contact), nbr)
+                    if (best is None) or (score < best):
+                        best = score
 
-                # Update bookkeeping (sizes + mean orientations) for stability
-                newr = _uf_find(parent, r)
-                oldr = nbr_root if newr == r else r  # whichever got absorbed
+                if best is None:
+                    continue
 
-                root_size[newr] = root_size.get(r, 0) + root_size.get(nbr_root, 0)
-                root_size.pop(oldr, None)
+                _, _, nbr_root = best
+                if _uf_union(parent, rank, r, nbr_root):
+                    merge_B += 1
 
-                # Recompute mean orientation for new root (safe and correct)
-                # (voxel mask uses ORIGINAL segment labels; rebuild members by scanning is OK at this scale)
-                members_new = [s for s in range(n_seg) if _uf_find(parent, s) == newr]
-                mask_new = np.isin(labels, members_new)
-                root_mean_O[newr] = O[mask_new].mean()
+                    # Update bookkeeping (sizes + mean orientations) for stability
+                    newr = _uf_find(parent, r)
+                    oldr = nbr_root if newr == r else r  # whichever got absorbed
 
-        _p("Rule B merges performed:", merge_B)
+                    root_size[newr] = root_size.get(r, 0) + root_size.get(nbr_root, 0)
+                    root_size.pop(oldr, None)
 
-        # Finalize merged voxel labels (compact 0..n_final-1)
-        root_to_new = {}
-        labels_merged = np.empty_like(labels)
-        next_id = 0
-        for pos in range(N):
-            s = int(labels[pos])
-            r = _uf_find(parent, s)
-            if r not in root_to_new:
-                root_to_new[r] = next_id
-                next_id += 1
-            labels_merged[pos] = root_to_new[r]
+                    # Recompute mean orientation for new root (safe and correct)
+                    # (voxel mask uses ORIGINAL segment labels; rebuild members by scanning is OK at this scale)
+                    members_new = [s for s in range(n_seg) if _uf_find(parent, s) == newr]
+                    mask_new = np.isin(labels, members_new)
+                    root_mean_O[newr] = O[mask_new].mean()
 
-        n_final = next_id
-        final_sizes = np.bincount(labels_merged, minlength=n_final)
+            _p("Rule B merges performed:", merge_B)
 
-        _p("\nAfter merging:")
-        _p("n_final_segments:", n_final)
-        _p("sum(final_sizes) == N:", int(final_sizes.sum()), "==", N)
-        _p("sorted final sizes:", np.sort(final_sizes)[::-1].tolist())
-        _p("segments with <= 5 voxels:", int((final_sizes <= 5).sum()))
-        _p("=== STEP 4 COMPLETE ===")
+            # Finalize merged voxel labels (compact 0..n_final-1)
+            root_to_new = {}
+            labels_merged = np.empty_like(labels)
+            next_id = 0
+            for pos in range(N):
+                s = int(labels[pos])
+                r = _uf_find(parent, s)
+                if r not in root_to_new:
+                    root_to_new[r] = next_id
+                    next_id += 1
+                labels_merged[pos] = root_to_new[r]
 
-        # -----------------------------------------------------------------------------
-        # STEP 5 — VALIDATE (post-merge boundary diagnostic)
-        # -----------------------------------------------------------------------------
-        _p("\n=== STEP 5: POST-MERGE RAG VALIDATION ===")
-        rag2_contact = {}
-        rag2_sum = {}
+            n_final = next_id
+            final_sizes = np.bincount(labels_merged, minlength=n_final)
 
-        for i in range(E):
-            a = int(labels_merged[int(edges_pos_u[i])])
-            b = int(labels_merged[int(edges_pos_v[i])])
-            if a == b:
-                continue
-            if a > b:
-                a, b = b, a
-            key = (a, b)
-            rag2_contact[key] = rag2_contact.get(key, 0) + 1
-            rag2_sum[key] = rag2_sum.get(key, 0.0) + float(w_deg[i])
+            _p("\nAfter merging:")
+            _p("n_final_segments:", n_final)
+            _p("sum(final_sizes) == N:", int(final_sizes.sum()), "==", N)
+            _p("sorted final sizes:", np.sort(final_sizes)[::-1].tolist())
+            _p("segments with <= 5 voxels:", int((final_sizes <= 5).sum()))
+            _p("=== STEP 4 COMPLETE ===")
 
-        rag2_mean = {k: rag2_sum[k] / rag2_contact[k] for k in rag2_contact}
-        _p("post-merge RAG edges:", len(rag2_contact))
+            # -----------------------------------------------------------------------------
+            # STEP 5 — VALIDATE (post-merge boundary diagnostic)
+            # -----------------------------------------------------------------------------
+            _p("\n=== STEP 5: POST-MERGE RAG VALIDATION ===")
+            rag2_contact = {}
+            rag2_sum = {}
 
-        if print_topk_rag > 0:
-            top2 = sorted(rag2_contact.items(), key=lambda kv: kv[1], reverse=True)[:print_topk_rag]
-            _p(f"\nTop {print_topk_rag} post-merge neighbors by contact:")
-            for (a, b), cnt in top2:
-                _p(f"  seg {a} -- seg {b} : contacts={cnt}, boundary_mean_miso_deg={rag2_mean[(a,b)]:.3f}")
+            for i in range(E):
+                a = int(labels_merged[int(edges_pos_u[i])])
+                b = int(labels_merged[int(edges_pos_v[i])])
+                if a == b:
+                    continue
+                if a > b:
+                    a, b = b, a
+                key = (a, b)
+                rag2_contact[key] = rag2_contact.get(key, 0) + 1
+                rag2_sum[key] = rag2_sum.get(key, 0.0) + float(w_deg[i])
 
-        _p("=== STEP 5 COMPLETE ===")
+            rag2_mean = {k: rag2_sum[k] / rag2_contact[k] for k in rag2_contact}
+            _p("post-merge RAG edges:", len(rag2_contact))
 
-        # -----------------------------------------------------------------------------
-        # STEP 6/7 — UPDATE SNAPSHOT: voxels[*].grain_id + rebuild grains[]
-        # -----------------------------------------------------------------------------
-        _p("\n=== STEP 6/7: UPDATE JSON (voxels + grains) ===")
+            if print_topk_rag > 0:
+                top2 = sorted(rag2_contact.items(), key=lambda kv: kv[1], reverse=True)[:print_topk_rag]
+                _p(f"\nTop {print_topk_rag} post-merge neighbors by contact:")
+                for (a, b), cnt in top2:
+                    _p(f"  seg {a} -- seg {b} : contacts={cnt}, boundary_mean_miso_deg={rag2_mean[(a,b)]:.3f}")
 
-        # Write new grain_id (1-based) into voxels
-        new_gid = labels_merged.astype(int) + 1
-        for pos in range(N):
-            voxels[pos]["grain_id"] = int(new_gid[pos])
+            _p("=== STEP 5 COMPLETE ===")
 
-        n_grains_out = int(new_gid.max())
-        _p("n_final grains:", n_grains_out)
-        _p("first 10 new grain_id:", new_gid[:10].tolist())
+            # -----------------------------------------------------------------------------
+            # STEP 6/7 — UPDATE SNAPSHOT: voxels[*].grain_id + rebuild grains[]
+            # -----------------------------------------------------------------------------
+            _p("\n=== STEP 6/7: UPDATE JSON (voxels + grains) ===")
 
-        # Rebuild grains[]
-        new_grains = []
-        for k in range(1, n_grains_out + 1):
-            mask = (new_gid == k)
-            if not np.any(mask):
-                continue
+            # Write new grain_id (1-based) into voxels
+            new_gid = labels_merged.astype(int) + 1
+            for pos in range(N):
+                voxels[pos]["grain_id"] = int(new_gid[pos])
 
-            gv = float(voxel_vol[mask].sum())
+            n_grains_out = int(new_gid.max())
+            _p("n_final grains:", n_grains_out)
+            _p("first 10 new grain_id:", new_gid[:10].tolist())
 
-            Omean = O[mask].mean()
-            e_mean = np.asarray(Omean.to_euler(), dtype=float).reshape(3)
+            if progress:
+                try:
+                    it.set_postfix(grains=n_grains_out, refresh=True)
+                except Exception:
+                    pass
 
-            phases = [grainid_to_phase[int(og)] for og in old_gid[mask] if int(og) in grainid_to_phase]
-            phase_id = Counter(phases).most_common(1)[0][0] if phases else 0
+            # Rebuild grains[]
+            new_grains = []
+            for k in range(1, n_grains_out + 1):
+                mask = (new_gid == k)
+                if not np.any(mask):
+                    continue
 
-            new_grains.append({
-                "grain_id": int(k),
-                "phase_id": int(phase_id),
-                "grain_volume": gv,
-                "orientation": [float(e_mean[0]), float(e_mean[1]), float(e_mean[2])],
-            })
+                gv = float(voxel_vol[mask].sum())
 
-        new_grains.sort(key=lambda g: g["grain_id"])
-        snap["grains"] = new_grains
+                Omean = O[mask].mean()
+                e_mean = np.asarray(Omean.to_euler(), dtype=float).reshape(3)
 
-        _p("rebuilt grains[] -> n_grains:", len(new_grains))
-        _p("total grain_volume:", float(sum(g["grain_volume"] for g in new_grains)))
-        _p("=== STEP 6/7 COMPLETE ===")
+                phases = [grainid_to_phase[int(og)] for og in old_gid[mask] if int(og) in grainid_to_phase]
+                phase_id = Counter(phases).most_common(1)[0][0] if phases else 0
 
-    # -----------------------------
-    # Overwrite the same JSON file
-    # -----------------------------
-    _p("\n=== WRITE JSON (IN-PLACE) ===")
-    with open(json_path, "w") as f:
-        json.dump(data, f, indent=2)
-    _p("Updated in-place:", json_path)
+                new_grains.append({
+                    "grain_id": int(k),
+                    "phase_id": int(phase_id),
+                    "grain_volume": gv,
+                    "orientation": [float(e_mean[0]), float(e_mean[1]), float(e_mean[2])],
+                })
+
+            new_grains.sort(key=lambda g: g["grain_id"])
+            snap["grains"] = new_grains
+
+            _p("rebuilt grains[] -> n_grains:", len(new_grains))
+            _p("total grain_volume:", float(sum(g["grain_volume"] for g in new_grains)))
+            _p("=== STEP 6/7 COMPLETE ===")
+
+        # -----------------------------
+        # Overwrite the same JSON file
+        # -----------------------------
+        _p("\n=== WRITE JSON (IN-PLACE) ===")
+        with open(json_path, "w") as f:
+            json.dump(data, f, indent=2)
+        _p("Updated in-place:", json_path)
+    finally:
+        if log_fh is not None:
+            log_fh.close()
 
 
-def step1_extract_gid_arrays(json_path: str, t: int, verbose: bool = True) -> Tuple[
-    np.ndarray, np.ndarray, List[Tuple[int, int, int]]]:
+def step1_extract_gid_arrays(
+        json_path: str,
+        t: int,
+        verbose: bool = True,
+        log_fh=None,) -> Tuple[np.ndarray, np.ndarray, List[Tuple[int, int, int]]]:
     """
     Step 1: Build aligned grain-id arrays for snapshots t and t+1 using voxel_index.
 
@@ -2890,9 +3032,12 @@ def step1_extract_gid_arrays(json_path: str, t: int, verbose: bool = True) -> Tu
     idx_list : list[tuple[int,int,int]]
         The ordered voxel_index list that defines the alignment.
     """
-
-    def _p(msg):  # internal pretty printer
-        if verbose:
+    def _p(msg: str):
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(msg, file=log_fh, flush=True)
+        else:
             print(msg)
 
     with open(json_path, "r") as f:
@@ -2934,7 +3079,7 @@ def step1_extract_gid_arrays(json_path: str, t: int, verbose: bool = True) -> Tu
     return gid_t, gid_tp1, idx_list
 
 
-def step2_overlap_counts(gid_t: np.ndarray, gid_tp1: np.ndarray, verbose: bool = True):
+def step2_overlap_counts(gid_t: np.ndarray, gid_tp1: np.ndarray, verbose: bool = True, log_fh=None,):
     """
     Step 2: Compute overlap counts C(g_t, g_tp1).
 
@@ -2957,8 +3102,13 @@ def step2_overlap_counts(gid_t: np.ndarray, gid_tp1: np.ndarray, verbose: bool =
         Sorted list of (count, i, j) for the largest overlaps.
     """
 
-    def _p(msg):
-        if verbose: print(msg)
+    def _p(msg: str):
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(msg, file=log_fh, flush=True)
+        else:
+            print(msg)
 
     if gid_t.shape != gid_tp1.shape:
         raise ValueError("gid arrays must have same shape")
@@ -3016,7 +3166,9 @@ def step2_overlap_counts(gid_t: np.ndarray, gid_tp1: np.ndarray, verbose: bool =
 def step3_track_from_overlap(C, row_sum, col_sum, *,
                              tau_parent=0.30,  # child must come >=30% from a parent to count as parent
                              tau_child=0.30,  # parent must send >=30% of its mass to child to count as child
-                             allow_multi_parent=True, verbose: bool = True):
+                             allow_multi_parent=True,
+                             verbose: bool = True,
+                             log_fh=None,):
     """
     Build tracking relations from overlap matrix.
 
@@ -3031,9 +3183,12 @@ def step3_track_from_overlap(C, row_sum, col_sum, *,
     events : dict[str, list]
         merge/split/birth/death/continue records
     """
-
-    def _p(msg):
-        if verbose:
+    def _p(msg: str):
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(msg, file=log_fh, flush=True)
+        else:
             print(msg)
 
     Gt = C.shape[0] - 1
@@ -3119,7 +3274,12 @@ def step3_track_from_overlap(C, row_sum, col_sum, *,
 
     return parents_of_child, best_parent, best_child, events
 
-def step4_assign_tracked_ids(pairs, C, row_sum, col_sum, events, parents_of_child, verbose: bool = True):
+def step4_assign_tracked_ids(
+        pairs, C, row_sum, col_sum,
+        events,
+        parents_of_child,
+        verbose: bool = True,
+        log_fh=None,):
     """
     Step 4: Assign tracked grain IDs at t+1 using Hungarian matching and event logic.
 
@@ -3145,8 +3305,12 @@ def step4_assign_tracked_ids(pairs, C, row_sum, col_sum, events, parents_of_chil
     final_ids : dict[int, int]
         Mapping of grain_id at t+1 → tracked global grain ID.
     """
-    def _p(msg):
-        if verbose:
+    def _p(msg: str):
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(msg, file=log_fh, flush=True)
+        else:
             print(msg)
 
     # Step 1: extract unique grain IDs
@@ -3257,7 +3421,12 @@ def step4_assign_tracked_ids(pairs, C, row_sum, col_sum, events, parents_of_chil
 
     return final_ids
 
-def step5_update_tracked_ids_in_json(json_path, t, final_ids, parents_of_child):
+def step5_update_tracked_ids_in_json(
+        json_path, t,
+        final_ids,
+        parents_of_child,
+        verbose: bool = True,
+        log_fh=None,):
     """
     Step 5: Update JSON file with new tracked grain IDs and parent relationships.
 
@@ -3272,6 +3441,14 @@ def step5_update_tracked_ids_in_json(json_path, t, final_ids, parents_of_child):
     parents_of_child : dict[int, list[tuple]]
         Mapping from child grain ID to parent grain info (from t).
     """
+    def _p(msg: str):
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(msg, file=log_fh, flush=True)
+        else:
+            print(msg)
+
     with open(json_path, 'r') as f:
         data = json.load(f)
 
@@ -3309,10 +3486,15 @@ def step5_update_tracked_ids_in_json(json_path, t, final_ids, parents_of_child):
     with open(json_path, 'w') as f:
         json.dump(data, f, indent=2)
 
-    print(f"✅ Snapshot {t+1} successfully updated and saved to: {json_path}")
+    _p(f"✅ Snapshot {t+1} successfully updated and saved to: {json_path}")
 
 
-def track_all_grains_across_snapshots(json_path: str):
+def track_all_grains_across_snapshots(
+        json_path: str,
+        *,
+        log_path: str | None = None,
+        progress: bool = False,
+        verbose: bool = True,) -> None:
     """
     Run the full grain tracking pipeline across all snapshot pairs in the microstructure JSON.
 
@@ -3321,35 +3503,77 @@ def track_all_grains_across_snapshots(json_path: str):
     json_path : str
         Path to the input JSON file containing microstructure data.
     """
-    with open(json_path, 'r') as f:
-        data = json.load(f)
+    if progress:
+        try:
+            from tqdm.auto import tqdm
+        except Exception as e:
+            raise ImportError(
+                "progress=True requires tqdm. Install it via `pip install tqdm` or disable progress."
+            ) from e
 
-    num_snapshots = len(data["microstructure"])
-    print(f"📦 Starting grain tracking on {num_snapshots} snapshots...")
+    log_fh = None
+    if log_path is not None:
+        log_fh = open(log_path, "a", encoding="utf-8")
 
-    for t in range(num_snapshots - 1):
-        print(f"\n\n🚩 Processing snapshot pair: {t} → {t+1}")
+    def _p(*args):
+        if not verbose:
+            return
+        if log_fh is not None:
+            print(*args, file=log_fh, flush=True)
+        else:
+            print(*args)
+    try:
+        with open(json_path, 'r') as f:
+            data = json.load(f)
 
-        # Step 1: Extract aligned GID arrays
-        gid_t, gid_tp1, idx_list = step1_extract_gid_arrays(json_path, t)
+        num_snapshots = len(data["microstructure"])
+        _p(f"📦 Starting grain tracking on {num_snapshots} snapshots...")
 
-        # Step 2: Compute overlap matrix
-        C, row_sum, col_sum, pairs = step2_overlap_counts(gid_t, gid_tp1, verbose=True)
+        # progress bar over snapshot-pairs (t -> t+1)
+        it = range(num_snapshots - 1)
+        if progress:
+            it = tqdm(it, total=max(num_snapshots - 1, 0), desc="Tracking grain IDs", leave=True)
 
-        # Step 3: Track from overlap
-        parents_of_child, best_parent, best_child, events = step3_track_from_overlap(
-            C, row_sum, col_sum, verbose=True
-        )
+        for t in it:
+            _p(f"\n\n🚩 Processing snapshot pair: {t} → {t+1}")
 
-        # Step 4: Assign tracked IDs
-        final_ids = step4_assign_tracked_ids(
-            pairs, C, row_sum, col_sum, events, parents_of_child, verbose=True
-        )
+            # Step 1: Extract aligned GID arrays
+            gid_t, gid_tp1, idx_list = step1_extract_gid_arrays(json_path, t, verbose=verbose, log_fh=log_fh)
 
-        # Step 5: Update JSON file in-place for snapshot t+1
-        step5_update_tracked_ids_in_json(json_path, t, final_ids, parents_of_child)
+            # Step 2: Compute overlap matrix
+            C, row_sum, col_sum, pairs = step2_overlap_counts(gid_t, gid_tp1, verbose=verbose, log_fh=log_fh)
 
-    print("\n✅ Grain tracking and ID propagation completed across all snapshots.")
+            # Step 3: Track from overlap
+            parents_of_child, best_parent, best_child, events = step3_track_from_overlap(C, row_sum, col_sum,
+                                                                                         verbose=verbose, log_fh=log_fh)
+
+            # Step 4: Assign tracked IDs
+            final_ids = step4_assign_tracked_ids(pairs, C, row_sum, col_sum, events, parents_of_child,
+                                                 verbose=verbose, log_fh=log_fh)
+
+            # Step 5: Update JSON file in-place for snapshot t+1
+            step5_update_tracked_ids_in_json(json_path, t, final_ids, parents_of_child, verbose=verbose, log_fh=log_fh)
+
+            # optional live postfix info on progress bar (no stdout spam)
+            if progress:
+                try:
+                    n_grains_t = int(gid_t.max()) if gid_t.size else 0
+                    n_grains_tp1 = int(gid_tp1.max()) if gid_tp1.size else 0
+                    it.set_postfix(
+                        grains_t=n_grains_t,
+                        grains_tp1=n_grains_tp1,
+                        merges=len(events.get("merge", [])),
+                        splits=len(events.get("split", [])),
+                        refresh=True,
+                    )
+                except Exception:
+                    pass
+
+        _p("\n✅ Grain tracking and ID propagation completed across all snapshots.")
+
+    finally:
+        if log_fh is not None:
+            log_fh.close()
 
 def add_ipf_color(
     json_path: str | Path,

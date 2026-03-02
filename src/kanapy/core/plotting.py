@@ -4,23 +4,21 @@ Subroutines for plotting of microstructures
 
 Created on Mon Oct  4 07:52:55 2021
 
-@author: Alexander Hartmaier, Golsa Tolooei Eshlaghi, Ronak Shoghi
+@author: Alexander Hartmaier, Golsa Tolooei Eshlaghi, Ronak Shoghi, Yousef Rezek
 """
 
 import logging
-import json
 import numpy as np
 import seaborn as sns
 from matplotlib import pyplot as plt
 from matplotlib.gridspec import GridSpec
+from matplotlib.lines import Line2D
+from matplotlib.legend_handler import HandlerTuple
 from scipy.stats import lognorm
 from pathlib import Path
-from typing import Any, Dict, Sequence, Tuple, Union, Literal, Optional, Mapping
-import pyvista as pv
+from typing import Any, Dict, Tuple, Optional, Mapping
 
 
-ColorMode = Literal["grain_id", "ipf_rgb"]
-ColorBy = Literal["grain_id", "voxel_id", "euler_phi1"]
 
 #from PyQt5.QtWidgets import QApplication
 
@@ -42,7 +40,6 @@ ColorBy = Literal["grain_id", "voxel_id", "euler_phi1"]
 #    dpi_scale = 100/system_dpi
 #    matplotlib_dpi = 100 * dpi_scale
 #    return matplotlib_dpi
-
 
 def plot_voxels_3D(data, Ngr=None, sliced=False, dual_phase=None,
                    mask=None, cmap='prism', alpha=1.0, silent=False,
@@ -156,7 +153,6 @@ def plot_voxels_3D(data, Ngr=None, sliced=False, dual_phase=None,
     else:
         plt.show(block=True)
 
-
 def plot_polygons_3D(geometry, cmap='prism', alpha=0.4, ec=None,
                      dual_phase=None, silent=False, asp_arr=None,
                      phases=False, cols=None):
@@ -238,8 +234,6 @@ def plot_polygons_3D(geometry, cmap='prism', alpha=0.4, ec=None,
     else:
         plt.show(block=True)
 
-
-
 def plot_ellipsoids_3D(particles, cmap='prism', dual_phase=None, silent=False, asp_arr=None,
                        phases=False, cols=None):
     """
@@ -311,8 +305,6 @@ def plot_ellipsoids_3D(particles, cmap='prism', dual_phase=None, silent=False, a
         return fig
     else:
         plt.show(block=True)
-
-
 
 def plot_particles_3D(particles, cmap='prism', dual_phase=False, plot_hull=True,
                       silent=False, asp_arr=None):
@@ -389,7 +381,6 @@ def plot_particles_3D(particles, cmap='prism', dual_phase=False, plot_hull=True,
         return fig
     else:
         plt.show(block=True)
-
 
 def plot_output_stats(data_list, labels, iphase=None,
                       gs_data=None, gs_param=None,
@@ -706,7 +697,6 @@ def plot_output_stats(data_list, labels, iphase=None,
             print(f"    '{fname}' is placed in the current working directory\n")
         plt.show()
         return
-
 
 def plot_init_stats(stats_dict,
                     gs_data=None, ar_data=None,
@@ -1092,8 +1082,6 @@ def plot_stats_dict(sdict, title=None, save_files=False):
     plt.show()
     return
 
-
-
 def plot_stats(
     stats_data: Dict[str, Any],
     *,
@@ -1202,7 +1190,7 @@ def plot_stats(
     ax_ar_r.fill_between(x_ar, y_ar_r, alpha=0.3)
 
     for ax in (ax_ar_i, ax_ar_r):
-        ax.set_xlabel("Aspect ratio", fontsize=14)
+        ax.set_xlabel("Aspect ratio (μm)", fontsize=14)
         ax.set_ylabel("Density", fontsize=14)
         ax.tick_params(labelsize=12)
         ax.set_xlim(xmin_ar, xmax_ar)
@@ -1222,7 +1210,7 @@ def plot_stats(
     ax_eq_r.fill_between(x_eq, y_eq_r, alpha=0.3)
 
     for ax in (ax_eq_i, ax_eq_r):
-        ax.set_xlabel("Equivalent diameter", fontsize=14)
+        ax.set_xlabel("Equivalent diameter (μm)", fontsize=14)
         ax.set_ylabel("Density", fontsize=14)
         ax.tick_params(labelsize=12)
         ax.set_xlim(xmin_eq, xmax_eq)
@@ -1232,459 +1220,427 @@ def plot_stats(
         plt.show()
     return fig
 
-def plot_ori(
-    initial: Mapping[str, Any],     # {'O','t_all','n','phase','pole_vector'}
-    regridded: Mapping[str, Any],   # same keys
+def plot_stats_overlay(
+    stats_data: Dict[str, Any],
     *,
-    figsize: Tuple[float, float] = (12.0, 8.0),
+    # --- labels (user-facing) ---
+    label_initial: str = "Initial",
+    label_regridded: str = "Regridded",   # e.g. "Cold rolled"
+    # --- figure ---
+    figsize: Tuple[float, float] = (16, 11),
+    n_points_sa: int = 300,
+    n_points_other: int = 600,
+    lw: float = 3.0,
+    # --- Semi-axes appearance ---
+    fill_sa: bool = True,
+    alpha_sa_initial: float = 0.18,
+    alpha_sa_regridded: float = 0.03,
+    alpha_line_initial: float = 1.0,
+    alpha_line_regridded: float = 0.30,
+    # --- Other plots appearance ---
+    fill_other: bool = True,
+    alpha_other_initial: float = 0.12,
+    alpha_other_regridded: float = 0.05,
+    # --- Legend styling ---
+    legend_fancybox: bool = True,         # rounded corners
+    legend_handlelength: float = 4.2,     # longer samples so dashes are visible
+    legend_handletextpad: float = 0.8,
+    legend_borderpad: float = 0.6,
     show: bool = True,
 ) -> plt.Figure:
     """
-    Plot orientation diagnostics (PF/PDF) for initial vs regridded state.
+    Plot microstructure statistics as fitted lognormal PDFs with state overlays.
+
+    The function visualizes the distributions of (i) ellipsoidal semi-axes ``a, b, c``,
+    (ii) aspect ratio, and (iii) equivalent diameter for two states (typically
+    an initial microstructure and a processed/regridded snapshot). All curves are
+    plotted as lognormal probability density functions (PDFs) using parameters
+    stored in ``stats_data``.
+
+    Semi-axes readability strategy
+    ------------------------------
+    The semi-axes subplot overlays six curves (3 axes × 2 states). To keep the plot
+    interpretable:
+
+    * Color encodes the semi-axis component (``a``, ``b``, ``c``).
+    * Line style encodes state (solid = ``label_initial``, dashed = ``label_regridded``).
+    * Optional fills under the curves provide an additional separation cue:
+      ``alpha_sa_initial`` is stronger; ``alpha_sa_regridded`` is intentionally
+      small (nearly transparent).
+    * A single legend box is placed in the top-right corner with three rows
+      (``a``, ``b``, ``c``). Each row shows a tuple handle containing both the
+      solid and dashed line samples for the same color. The legend uses rounded
+      corners when ``legend_fancybox=True``.
 
     Parameters
     ----------
-    initial : mapping
-        Dictionary with keys:
-        - "t_all"        : symmetrized poles projected by orientations (O.inv().outer(t))
-        - "n"            : number of orientations (int)
-        - "phase"        : orix Phase object (used by stereographic plotting)
-        - "pole_vector"  : tuple[int,int,int] e.g. (1,0,0)
-    regridded : mapping
-        Same structure as `initial`.
-    figsize : tuple of float, optional
-        Figure size passed to Matplotlib.
+    stats_data : dict
+        Statistics container produced by your workflow (e.g.,
+        ``build_and_save_stats_data``). Expected structure::
+
+            stats_data["semi_axes"]["initial"|"regridded"]:
+                { "a_sig", "a_scale", "b_sig", "b_scale", "c_sig", "c_scale",
+                  "xmin_gl", "xmax_gl", ... }
+
+            stats_data["aspect"]["initial"|"regridded"]:
+                { "ar_sig", "ar_scale", "xmin_ar_i"|"xmin_ar_r",
+                  "xmax_ar_i"|"xmax_ar_r", ... }
+
+            stats_data["eq_diam"]["initial"|"regridded"]:
+                { "eqd_sig", "eqd_scale", "xmin_eq_i"|"xmin_eq_r",
+                  "xmax_eq_i"|"xmax_eq_r", ... }
+
+        Only the lognormal parameters and x-range keys are required by this
+        function.
+
+    label_initial : str, optional
+        Display name for the initial state (used in titles/legends), by default
+        ``"Initial"``.
+    label_regridded : str, optional
+        Display name for the second state (e.g. ``"Regridded"``, ``"Cold rolled"``),
+        by default ``"Regridded"``.
+
+    figsize : (float, float), optional
+        Figure size in inches, by default ``(16, 11)``.
+    n_points_sa : int, optional
+        Number of x-samples used to evaluate semi-axis PDFs, by default ``300``.
+    n_points_other : int, optional
+        Number of x-samples used to evaluate aspect ratio and equivalent diameter
+        PDFs, by default ``600``.
+    lw : float, optional
+        Line width for all curves, by default ``3.0``.
+
+    fill_sa : bool, optional
+        If True, fill under the semi-axis curves, by default True.
+    alpha_sa_initial : float, optional
+        Alpha (opacity) for the filled area under initial semi-axis curves.
+        0.0 is fully transparent and 1.0 is opaque, by default ``0.18``.
+    alpha_sa_regridded : float, optional
+        Alpha (opacity) for the filled area under regridded/processed semi-axis
+        curves. Keep small (e.g. 0.0–0.05) to avoid clutter, by default ``0.03``.
+    alpha_line_initial : float, optional
+        Alpha (opacity) for initial lines, by default ``1.0``.
+    alpha_line_regridded : float, optional
+        Alpha (opacity) for regridded/processed dashed lines, by default ``0.30``.
+
+    fill_other : bool, optional
+        If True, fill under aspect ratio and equivalent diameter curves, by default True.
+    alpha_other_initial : float, optional
+        Alpha for fills under initial aspect ratio / eq. diameter curves, by default ``0.12``.
+    alpha_other_regridded : float, optional
+        Alpha for fills under regridded/processed aspect ratio / eq. diameter curves,
+        by default ``0.05``.
+
+    legend_fancybox : bool, optional
+        If True, use rounded legend corners, by default True.
+    legend_handlelength : float, optional
+        Length of legend line samples. Increase this to make dashes more visible,
+        by default ``4.2``.
+    legend_handletextpad : float, optional
+        Spacing between handle and text in the legend, by default ``0.8``.
+    legend_borderpad : float, optional
+        Padding inside the legend frame, by default ``0.6``.
+
     show : bool, optional
-        If True, displays the figure. If False, closes it (headless-friendly).
+        If True, calls ``plt.show()`` before returning, by default True.
 
     Returns
     -------
-    fig : matplotlib.figure.Figure
-        The created Matplotlib figure (PF/PDF panels).
-    """
-    # -----------------------------
-    # Validate required keys
-    # -----------------------------
-    required = ("t_all", "n", "phase", "pole_vector")
-    for name, d in (("initial", initial), ("regridded", regridded)):
-        missing = [k for k in required if k not in d]
-        if missing:
-            raise KeyError(f"{name} is missing required keys: {missing}")
-
-    t0_all = initial["t_all"]
-    tR_all = regridded["t_all"]
-
-    n0 = int(initial["n"])
-    nR = int(regridded["n"])
-
-    phase0 = initial["phase"]
-    pole0 = tuple(initial["pole_vector"])
-    poleR = tuple(regridded["pole_vector"])
-
-    if pole0 != poleR:
-        raise ValueError(f"pole_vector mismatch: initial={pole0}, regridded={poleR}")
-
-    # Nice label like <100>
-    hkl_str = f"{pole0[0]}{pole0[1]}{pole0[2]}"
-
-    # -----------------------------
-    # Size/alpha scaling (stable)
-    # -----------------------------
-    def size_alpha(n: int) -> Tuple[float, float]:
-        scf = 1.0 / np.sqrt(max(int(n), 1))
-        size = float(np.clip(250.0 * scf, 0.25, 25.0))
-        alpha = float(np.clip(4.0 * scf, 0.05, 0.50))
-        return size, alpha
-
-    size0, alpha0 = size_alpha(n0)
-    sizeR, alphaR = size_alpha(nR)
-
-    # -----------------------------
-    # Layout: 2 rows x 2 cols
-    # -----------------------------
-    fig = plt.figure(figsize=figsize, constrained_layout=True)
-    gs = GridSpec(nrows=2, ncols=2, figure=fig, hspace=0.30, wspace=0.10)
-
-    # Row 0: PF
-    ax_pf_i   = fig.add_subplot(gs[0, 0], projection="stereographic")
-    ax_pf_r   = fig.add_subplot(gs[0, 1], projection="stereographic")
-
-    # Row 1: PDF
-    ax_pdf_i  = fig.add_subplot(gs[1, 0], projection="stereographic")
-    ax_pdf_r  = fig.add_subplot(gs[1, 1], projection="stereographic")
-
-    # -----------------------------
-    # PF: scatter poles
-    # -----------------------------
-    ax_pf_i.scatter(t0_all, s=size0, alpha=alpha0)
-    ax_pf_i.set_labels("X", "Y", None)
-    ax_pf_i.set_title(rf"{phase0.name} PF $\langle{hkl_str}\rangle$ (initial)")
-
-    ax_pf_r.scatter(tR_all, s=sizeR, alpha=alphaR)
-    ax_pf_r.set_labels("X", "Y", None)
-    ax_pf_r.set_title(rf"{phase0.name} PF $\langle{hkl_str}\rangle$ (regridded)")
-
-    # -----------------------------
-    # PDF: density function
-    # -----------------------------
-    ax_pdf_i.pole_density_function(t0_all)
-    ax_pdf_i.set_labels("X", "Y", None)
-    ax_pdf_i.set_title(rf"{phase0.name} PDF $\langle{hkl_str}\rangle$ (initial)")
-
-    ax_pdf_r.pole_density_function(tR_all)
-    ax_pdf_r.set_labels("X", "Y", None)
-    ax_pdf_r.set_title(rf"{phase0.name} PDF $\langle{hkl_str}\rangle$ (regridded)")
-
-    # Optional: small column headers (cleaner than repeating words in titles)
-    #fig.text(0.25, 0.99, "Initial",   ha="center", va="top", fontsize=12)
-    #fig.text(0.75, 0.99, "Regridded", ha="center", va="top", fontsize=12)
-
-    if show:
-        plt.show()
-    else:
-        plt.close(fig)
-
-    return fig
-
-def plot_snapshots_voxel(
-        json_path: Union[str, Path],
-        snapshot_ids: Sequence[int] = (0, 1, 5, 10, 20),
-        *,
-        color_by: ColorMode = "grain_id",
-        ipf_rgb_key: str = "IPFcolor_(0 0 1)",
-        # --- subplot integration (match compare_two_snapshots_voxel) ---
-        plotter: pv.Plotter | None = None,
-        row: int = 0,
-        col0: int = 0,
-        show: bool = True,
-        window_size: Tuple[int, int] = (1800, 900),
-        show_edges: bool = False,
-        lighting: bool = False,
-):
-    """
-    Plot multiple snapshots side-by-side as voxel volumes using PyVista ImageData.
+    matplotlib.figure.Figure
+        The generated Matplotlib figure. The caller may further customize, save,
+        or close it.
 
     Notes
     -----
-    - Voxels are placed by voxel_index [i,j,k] (1-based).
-    - For a NumPy volume vol[i,j,k], VTK ImageData expects flattening with order="F".
-    - `grain_id` is rendered via deterministic per-id RGB for strong categorical separation.
-    - `ipf_rgb` uses per-voxel RGB stored in JSON.
+    * Aspect ratio is dimensionless and is labeled as ``(-)``.
+    * The x-ranges for each metric are chosen as the global min/max across both
+      states to enable fair comparisons.
 
-    Parameters
-    ----------
-    json_path
-        Path to JSON containing data["microstructure"] list of snapshots.
-    snapshot_ids
-        Snapshot indices to plot (one row).
-    color_by
-        "grain_id" or "ipf_rgb".
-    ipf_rgb_key
-        Voxel key containing RGB triplet, e.g. "IPFcolor_(1 0 0)".
-    plotter, row, col0
-        If plotter is provided, draws into subplot (row, col0+i).
-        If plotter is None, creates a new plotter sized (1, len(snapshot_ids)).
-    show
-        If True, calls plotter.show().
-    """
-    json_path = Path(json_path)
-    data = json.loads(json_path.read_text())
+    Examples
+    --------
+    Basic usage with custom label for the second state::
 
-    micro = data.get("microstructure", None)
-    if not isinstance(micro, list) or len(micro) == 0:
-        raise ValueError("Expected data['microstructure'] to be a non-empty list of snapshots.")
-
-    def resolve_index(i: int) -> int:
-        ii = i if i >= 0 else len(micro) + i
-        if ii < 0 or ii >= len(micro):
-            raise IndexError(f"Snapshot index {i} resolves to {ii}, out of range [0,{len(micro) - 1}].")
-        return ii
-
-    resolved = [resolve_index(i) for i in snapshot_ids]
-
-    # Deterministic per grain_id RGB (stable across runs and snapshots)
-    def gid_to_rgb(gid: int) -> np.ndarray:
-        rng = np.random.default_rng(int(gid))
-        return rng.uniform(0.20, 0.95, size=3).astype(float)
-
-    def build_grid(snap: dict) -> pv.ImageData:
-        vox = snap.get("voxels", [])
-        if not isinstance(vox, list) or len(vox) == 0:
-            raise ValueError("Snapshot has no voxels.")
-
-        ijk = np.asarray([v["voxel_index"] for v in vox], dtype=int)  # 1-based
-        Nx, Ny, Nz = ijk.max(axis=0).tolist()
-
-        grid = pv.ImageData()
-        grid.dimensions = (Nx + 1, Ny + 1, Nz + 1)
-        grid.spacing = snap.get("grid", {}).get("grid_spacing", [1.0, 1.0, 1.0])
-
-        if color_by == "grain_id":
-            gid = np.asarray([v["grain_id"] for v in vox], dtype=int)
-
-            vol_gid = np.zeros((Nx, Ny, Nz), dtype=int)
-            vol_gid[ijk[:, 0] - 1, ijk[:, 1] - 1, ijk[:, 2] - 1] = gid
-
-            vol_rgb = np.zeros((Nx, Ny, Nz, 3), dtype=float)
-            unique_g = np.unique(gid)
-            rgb_lut = {int(g): gid_to_rgb(int(g)) for g in unique_g}
-            rgb_vals = np.vstack([rgb_lut[int(g)] for g in gid])  # (Nvox,3)
-            vol_rgb[ijk[:, 0] - 1, ijk[:, 1] - 1, ijk[:, 2] - 1, :] = rgb_vals
-
-            # IMPORTANT: VTK ordering for vol[i,j,k] is order="F"
-            grid.cell_data["grain_id"] = vol_gid.ravel(order="F")
-            grid.cell_data["RGB"] = vol_rgb.reshape(-1, 3, order="F")
-
-        elif color_by == "ipf_rgb":
-            rgb = np.asarray([v[ipf_rgb_key] for v in vox], dtype=float)
-            if rgb.ndim != 2 or rgb.shape[1] != 3:
-                raise ValueError(f"Voxel field '{ipf_rgb_key}' must be an RGB triplet per voxel.")
-
-            if np.nanmax(rgb) > 1.0:
-                rgb = rgb / 255.0
-
-            vol_rgb = np.zeros((Nx, Ny, Nz, 3), dtype=float)
-            vol_rgb[ijk[:, 0] - 1, ijk[:, 1] - 1, ijk[:, 2] - 1, :] = rgb
-
-            grid.cell_data["RGB"] = vol_rgb.reshape(-1, 3, order="F")
-
-        else:
-            raise ValueError("color_by must be 'grain_id' or 'ipf_rgb'.")
-
-        return grid
-
-    grids = [build_grid(micro[i]) for i in resolved]
-    titles = [f"Snapshot {i} (t={micro[i].get('time', 'NA')})" for i in resolved]
-
-    own_plotter = False
-    if plotter is None:
-        plotter = pv.Plotter(shape=(1, len(grids)), window_size=window_size)
-        row = 0
-        col0 = 0
-        own_plotter = True
-
-    for j, (grid, title) in enumerate(zip(grids, titles)):
-        plotter.subplot(row, col0 + j)
-        if color_by == "ipf_rgb":
-            plotter.add_text(f"{title}\ncolor_by={color_by} ({ipf_rgb_key})", font_size=10)
-        else:
-            plotter.add_text(f"{title}\ncolor_by={color_by}", font_size=10)
-        plotter.add_mesh(
-            grid,
-            scalars="RGB",
-            rgb=True,
-            lighting=lighting,
-            show_edges=show_edges,
+        fig = plot_stats_overlay(
+            stats_data,
+            label_regridded="Cold rolled",
+            alpha_line_regridded=0.20,
+            alpha_sa_regridded=0.01,
+            legend_handlelength=5.0,
+            show=True,
         )
-        plotter.show_axes()
+        fig.savefig("figures/stats_overlay.png", dpi=250, bbox_inches="tight")
+    """
+    sa_i = stats_data["semi_axes"]["initial"]
+    sa_r = stats_data["semi_axes"]["regridded"]
+    ar_i = stats_data["aspect"]["initial"]
+    ar_r = stats_data["aspect"]["regridded"]
+    eq_i = stats_data["eq_diam"]["initial"]
+    eq_r = stats_data["eq_diam"]["regridded"]
 
-    if own_plotter:
-        plotter.link_views()
+    # -----------------------------
+    # Global x-ranges for fair comparisons
+    # -----------------------------
+    xmin_sa = float(min(sa_i.get("xmin_gl"), sa_r.get("xmin_gl")))
+    xmax_sa = float(max(sa_i.get("xmax_gl"), sa_r.get("xmax_gl")))
+
+    xmin_ar = float(min(ar_i.get("xmin_ar_i"), ar_r.get("xmin_ar_r")))
+    xmax_ar = float(max(ar_i.get("xmax_ar_i"), ar_r.get("xmax_ar_r")))
+
+    xmin_eq = float(min(eq_i.get("xmin_eq_i"), eq_r.get("xmin_eq_r")))
+    xmax_eq = float(max(eq_i.get("xmax_eq_i"), eq_r.get("xmax_eq_r")))
+
+    # -----------------------------
+    # Layout
+    # -----------------------------
+    fig = plt.figure(figsize=figsize, constrained_layout=True)
+    gs = GridSpec(nrows=3, ncols=1, figure=fig, hspace=0.38)
+
+    ax_sa = fig.add_subplot(gs[0, 0])
+    ax_ar = fig.add_subplot(gs[1, 0])
+    ax_eq = fig.add_subplot(gs[2, 0])
+
+    # =========================================================
+    # 1) Semi-axes (a,b,c)
+    # =========================================================
+    x_sa = np.linspace(xmin_sa, xmax_sa, n_points_sa, endpoint=True)
+
+    axis_colors: Dict[str, str] = {}
+    max_pdf_sa = 0.0
+
+    # Initial: solid + stronger fill
+    for key in ("a", "b", "c"):
+        sig = float(sa_i[f"{key}_sig"])
+        scl = float(sa_i[f"{key}_scale"])
+        y = lognorm.pdf(x_sa, sig, loc=0.0, scale=scl)
+
+        line_i, = ax_sa.plot(
+            x_sa, y,
+            linewidth=lw,
+            linestyle="-",
+            alpha=alpha_line_initial,
+        )
+        axis_colors[key] = line_i.get_color()
+
+        if fill_sa and alpha_sa_initial > 0:
+            ax_sa.fill_between(x_sa, y, alpha=alpha_sa_initial, color=axis_colors[key])
+
+        max_pdf_sa = max(max_pdf_sa, float(np.max(y)))
+
+    # Regridded-like: dashed + transparent fill + transparent line
+    for key in ("a", "b", "c"):
+        sig = float(sa_r[f"{key}_sig"])
+        scl = float(sa_r[f"{key}_scale"])
+        y = lognorm.pdf(x_sa, sig, loc=0.0, scale=scl)
+
+        ax_sa.plot(
+            x_sa, y,
+            linewidth=lw,
+            linestyle="--",
+            color=axis_colors[key],
+            alpha=alpha_line_regridded,
+        )
+
+        if fill_sa and alpha_sa_regridded > 0:
+            ax_sa.fill_between(
+                x_sa, y,
+                alpha=alpha_sa_regridded,
+                color=axis_colors[key],
+            )
+
+        max_pdf_sa = max(max_pdf_sa, float(np.max(y)))
+
+    ax_sa.set_title(f"Semi-axes (a, b, c) — {label_initial} vs {label_regridded}", fontsize=16)
+    ax_sa.set_xlabel("Length of semi-axis (μm)", fontsize=14)
+    ax_sa.set_ylabel("Density", fontsize=14)
+    ax_sa.tick_params(labelsize=12)
+    ax_sa.set_xlim(xmin_sa, xmax_sa)
+    ax_sa.set_ylim(0.0, 1.05 * max_pdf_sa)
+
+    # --- Single legend box (top-right): a/b/c each shows (solid, dashed) ---
+    handles = []
+    labels = []
+    for key in ("a", "b", "c"):
+        col = axis_colors[key]
+        h_init = Line2D([0], [0], color=col, lw=lw, linestyle="-",  alpha=alpha_line_initial)
+        h_reg  = Line2D([0], [0], color=col, lw=lw, linestyle="--", alpha=alpha_line_regridded)
+        handles.append((h_init, h_reg))
+        labels.append(key)
+
+    ax_sa.legend(
+        handles=handles,
+        labels=labels,
+        title=f"Semi-axis (solid={label_initial}, dashed={label_regridded})",
+        loc="upper right",
+        fontsize=11,
+        title_fontsize=11,
+        frameon=True,
+        fancybox=legend_fancybox,          # rounded corners
+        handlelength=legend_handlelength,  # make dashes obvious
+        handletextpad=legend_handletextpad,
+        borderpad=legend_borderpad,
+        handler_map={tuple: HandlerTuple(ndivide=None, pad=0.9)},
+    )
+
+    # =========================================================
+    # 2) Aspect ratio
+    # =========================================================
+    x_ar = np.linspace(xmin_ar, xmax_ar, n_points_other, endpoint=True)
+    y_ar_i = lognorm.pdf(x_ar, float(ar_i["ar_sig"]), loc=0.0, scale=float(ar_i["ar_scale"]))
+    y_ar_r = lognorm.pdf(x_ar, float(ar_r["ar_sig"]), loc=0.0, scale=float(ar_r["ar_scale"]))
+    max_pdf_ar = max(float(np.max(y_ar_i)), float(np.max(y_ar_r)))
+
+    ax_ar.plot(x_ar, y_ar_i, linewidth=lw, linestyle="-",  label=label_initial,  alpha=alpha_line_initial)
+    ax_ar.plot(x_ar, y_ar_r, linewidth=lw, linestyle="--", label=label_regridded, alpha=alpha_line_regridded)
+
+    if fill_other:
+        if alpha_other_initial > 0:
+            ax_ar.fill_between(x_ar, y_ar_i, alpha=alpha_other_initial)
+        if alpha_other_regridded > 0:
+            ax_ar.fill_between(x_ar, y_ar_r, alpha=alpha_other_regridded)
+
+    ax_ar.set_title(f"Aspect ratio — {label_initial} vs {label_regridded}", fontsize=16)
+    ax_ar.set_xlabel("Aspect ratio (-)", fontsize=14)
+    ax_ar.set_ylabel("Density", fontsize=14)
+    ax_ar.tick_params(labelsize=12)
+    ax_ar.set_xlim(xmin_ar, xmax_ar)
+    ax_ar.set_ylim(0.0, 1.05 * max_pdf_ar)
+    ax_ar.legend(loc="upper right", fontsize=11, frameon=True, fancybox=legend_fancybox)
+
+    # =========================================================
+    # 3) Equivalent diameter
+    # =========================================================
+    x_eq = np.linspace(xmin_eq, xmax_eq, n_points_other, endpoint=True)
+    y_eq_i = lognorm.pdf(x_eq, float(eq_i["eqd_sig"]), loc=0.0, scale=float(eq_i["eqd_scale"]))
+    y_eq_r = lognorm.pdf(x_eq, float(eq_r["eqd_sig"]), loc=0.0, scale=float(eq_r["eqd_scale"]))
+    max_pdf_eq = max(float(np.max(y_eq_i)), float(np.max(y_eq_r)))
+
+    ax_eq.plot(x_eq, y_eq_i, linewidth=lw, linestyle="-",  label=label_initial,  alpha=alpha_line_initial)
+    ax_eq.plot(x_eq, y_eq_r, linewidth=lw, linestyle="--", label=label_regridded, alpha=alpha_line_regridded)
+
+    if fill_other:
+        if alpha_other_initial > 0:
+            ax_eq.fill_between(x_eq, y_eq_i, alpha=alpha_other_initial)
+        if alpha_other_regridded > 0:
+            ax_eq.fill_between(x_eq, y_eq_r, alpha=alpha_other_regridded)
+
+    ax_eq.set_title(f"Equivalent diameter — {label_initial} vs {label_regridded}", fontsize=16)
+    ax_eq.set_xlabel("Equivalent diameter (μm)", fontsize=14)
+    ax_eq.set_ylabel("Density", fontsize=14)
+    ax_eq.tick_params(labelsize=12)
+    ax_eq.set_xlim(xmin_eq, xmax_eq)
+    ax_eq.set_ylim(0.0, 1.05 * max_pdf_eq)
+    ax_eq.legend(loc="upper right", fontsize=11, frameon=True, fancybox=legend_fancybox, borderpad=0.5)
 
     if show:
-        plotter.show()
+        plt.show()
 
-    return plotter, resolved
+    return fig
 
-
-def compare_two_snapshots_voxel(
-        json_path: Union[str, Path],
-        snap_a: int,
-        snap_b: int,
-        *,
-        color_by: ColorBy = "grain_id",
-        prefer_undeformed_for_b: bool = True,
-        plotter: pv.Plotter | None = None,
-        row: int = 0,
-        col0: int = 0,
-        show: bool = False,
-        window_size: Tuple[int, int] = (1800, 900),
-        show_edges: bool = False,
-        lighting: bool = False,
+def plot_mean_ellipsoids_from_stats(
+    stats_data: Mapping[str, Any],
+    out_png: Optional[str | Path] = "figures/mean_ellipsoids_2panel.png",
+    show: bool = True,
+    nu: int = 90,
+    nv: int = 50,
+    wire_rstride: int = 3,
+    wire_cstride: int = 3,
+    axis_scale: float = 1.15,
 ):
     """
-    Compare two snapshots side-by-side as voxel volumes (ImageData).
+    Plot mean ellipsoids (initial vs regridded) side-by-side from stats_data dict.
 
-    For color_by="grain_id", this renders with a deterministic RGB per grain_id
-    (same mapping as plot_snapshots_voxel) to guarantee consistent colors across
-    different rows/panels.
-
-    Assumptions
-    ----------
-    - voxel_index is 1-based [i, j, k]
-    - Your JSON voxel ordering is C-order (k fastest): [1,1,1], [1,1,2], ...
-      Therefore, we flatten volumes with order="C" to match that convention.
-
-    Returns
-    -------
-    plotter : pv.Plotter
-    (ia, ib) : tuple[int, int]
+    Expects:
+      stats_data["semi_axes"]["initial"]["a"|"b"|"c"] : list/array
+      stats_data["semi_axes"]["regridded"]["a"|"b"|"c"] : list/array
+    Returns:
+      matplotlib.figure.Figure
     """
-    json_path = Path(json_path)
-    data = json.loads(json_path.read_text())
-    micro = data.get("microstructure", [])
-    if not isinstance(micro, list) or len(micro) == 0:
-        raise ValueError("Expected data['microstructure'] to be a non-empty list of snapshots.")
 
-    # ----------------------------
-    # Define title helper
-    # ----------------------------
-    def _title_for_snap(idx: int, snap: dict) -> str:
-        t = snap.get("time", "NA")
-        status = str(snap.get("grid", {}).get("status", "")).strip().lower()
+    def _ellipsoid_surface(a, b, c):
+        u = np.linspace(0.0, 2.0*np.pi, nu)
+        v = np.linspace(0.0, np.pi, nv)
+        uu, vv = np.meshgrid(u, v)
+        x = a * np.sin(vv) * np.cos(uu)
+        y = b * np.sin(vv) * np.sin(uu)
+        z = c * np.cos(vv)
+        return x, y, z
 
-        if status == "undeformed":
-            return f"Snapshot {idx} (t={t}, regridded)"
-        return f"Snapshot {idx} (t={t})"
+    def _draw_semi_axes(ax, a, b, c):
+        # a=blue, b=orange, c=green
+        col_a = "#2962FF"
+        col_b = "#FB8C00"
+        col_c = "#00C853"
 
-    # ----------------------------
-    # Resolve index helper
-    # ----------------------------
-    def resolve_index(i: int) -> int:
-        ii = i if i >= 0 else len(micro) + i
-        if ii < 0 or ii >= len(micro):
-            raise IndexError(f"Snapshot index {i} resolves to {ii}, out of range [0,{len(micro) - 1}].")
-        return ii
+        ax.quiver(0, 0, 0, a, 0, 0, color=col_a, linewidth=3.0, arrow_length_ratio=0.10)
+        ax.quiver(0, 0, 0, 0, b, 0, color=col_b, linewidth=3.0, arrow_length_ratio=0.10)
+        ax.quiver(0, 0, 0, 0, 0, c, color=col_c, linewidth=3.0, arrow_length_ratio=0.10)
 
-    ia = resolve_index(snap_a)
-    ib_raw = resolve_index(snap_b)
+        box = dict(facecolor="white", alpha=0.95, edgecolor="black", boxstyle="round,pad=0.25")
+        ax.text2D(0.05, 0.92, f"a = {a/axis_scale:.2f}", transform=ax.transAxes,
+                  color=col_a, fontsize=12, weight="bold", bbox=box)
+        ax.text2D(0.05, 0.85, f"b = {b/axis_scale:.2f}", transform=ax.transAxes,
+                  color=col_b, fontsize=12, weight="bold", bbox=box)
+        ax.text2D(0.05, 0.78, f"c = {c/axis_scale:.2f}", transform=ax.transAxes,
+                  color=col_c, fontsize=12, weight="bold", bbox=box)
 
-    # ----------------------------
-    # Ensure B is the UNDEFORMED snapshot at same time (regridded)
-    # ----------------------------
-    def is_undeformed(snap: Mapping) -> bool:
-        st = str(snap.get("grid", {}).get("status", "")).strip().lower()
-        return st == "undeformed"
+    # ------------------ Validate + extract ------------------
+    semi = stats_data["semi_axes"]
 
-    if prefer_undeformed_for_b:
-        tB = micro[ib_raw].get("time", None)
-        if tB is not None:
-            candidates = [
-                i for i, s in enumerate(micro)
-                if s.get("time", None) == tB and is_undeformed(s)
-            ]
-            ib = candidates[-1] if candidates else ib_raw
-        else:
-            ib = ib_raw
-    else:
-        ib = ib_raw
+    a0 = float(np.mean(semi["initial"]["a"]))
+    b0 = float(np.mean(semi["initial"]["b"]))
+    c0 = float(np.mean(semi["initial"]["c"]))
 
-    snapA = micro[ia]
-    snapB = micro[ib]
+    a1 = float(np.mean(semi["regridded"]["a"]))
+    b1 = float(np.mean(semi["regridded"]["b"]))
+    c1 = float(np.mean(semi["regridded"]["c"]))
 
-    # ----------------------------
-    # Deterministic per-grain RGB (same as plot_snapshots_voxel)
-    # ----------------------------
-    def gid_to_rgb(gid: int) -> np.ndarray:
-        rng = np.random.default_rng(int(gid))
-        return rng.uniform(0.20, 0.95, size=3).astype(float)
+    X0, Y0, Z0 = _ellipsoid_surface(a0, b0, c0)
+    X1, Y1, Z1 = _ellipsoid_surface(a1, b1, c1)
 
-    # ----------------------------
-    # Scalar extraction
-    # ----------------------------
-    def extract_scalar(vox: list[dict]) -> np.ndarray:
-        if color_by == "grain_id":
-            return np.asarray([v["grain_id"] for v in vox], dtype=np.int64)
+    # Shared limits (fair comparison)
+    max_extent = max(a0, b0, c0, a1, b1, c1)
+    lim = (-max_extent, max_extent)
 
-        if color_by == "voxel_id":
-            if "voxel_id" not in vox[0]:
-                raise KeyError("color_by='voxel_id' requested but voxel_id not present in this snapshot.")
-            return np.asarray([v["voxel_id"] for v in vox], dtype=np.int64)
+    # ------------------ Figure ------------------
+    fig = plt.figure(figsize=(13, 6))
+    axL = fig.add_subplot(1, 2, 1, projection="3d")
+    axR = fig.add_subplot(1, 2, 2, projection="3d")
 
-        if color_by == "euler_phi1":
-            return np.asarray([v["orientation"][0] for v in vox], dtype=float)
+    # Ellipsoid colors (NOT blue/orange/green)
+    col_init = "#9B59B6"  # purple
+    col_regr = "#00B8D9"  # teal/cyan
 
-        raise ValueError(f"Unsupported color_by={color_by!r}")
+    # Left (initial)
+    axL.plot_surface(X0, Y0, Z0, color=col_init, alpha=0.12, linewidth=0)
+    axL.plot_wireframe(X0, Y0, Z0, color=col_init, alpha=0.90, linewidth=0.8,
+                       rstride=wire_rstride, cstride=wire_cstride)
+    _draw_semi_axes(axL, axis_scale*a0, axis_scale*b0, axis_scale*c0)
+    axL.set_title("Initial mean ellipsoid", pad=14)
 
-    # ----------------------------
-    # Build grid
-    # ----------------------------
-    def build_grid(snap: dict, field_name: str) -> pv.ImageData:
-        vox = snap.get("voxels", [])
-        if not isinstance(vox, list) or len(vox) == 0:
-            raise ValueError("Snapshot has no voxels.")
+    # Right (regridded)
+    axR.plot_surface(X1, Y1, Z1, color=col_regr, alpha=0.12, linewidth=0)
+    axR.plot_wireframe(X1, Y1, Z1, color=col_regr, alpha=0.90, linewidth=0.8,
+                       rstride=wire_rstride, cstride=wire_cstride)
+    _draw_semi_axes(axR, axis_scale*a1, axis_scale*b1, axis_scale*c1)
+    axR.set_title("Regridded mean ellipsoid", pad=14)
 
-        ijk = np.asarray([v["voxel_index"] for v in vox], dtype=np.int64)  # 1-based [i,j,k]
-        vals = extract_scalar(vox)
+    # Shared formatting
+    for ax in (axL, axR):
+        ax.set_xlim(lim); ax.set_ylim(lim); ax.set_zlim(lim)
+        ax.set_xlabel("X"); ax.set_ylabel("Y"); ax.set_zlabel("Z")
+        ax.view_init(elev=25, azim=-60)
+        ax.set_box_aspect((1, 1, 1))
 
-        Nx, Ny, Nz = ijk.max(axis=0).tolist()
+    fig.suptitle("Mean grain ellipsoids (side-by-side)", y=0.98)
+    plt.tight_layout()
 
-        grid = pv.ImageData()
-        grid.dimensions = (Nx + 1, Ny + 1, Nz + 1)
-        grid.spacing = snap.get("grid", {}).get("grid_spacing", [1.0, 1.0, 1.0])
-
-        # Always keep the scalar field (useful for debugging)
-        vol = np.zeros((Nx, Ny, Nz), dtype=vals.dtype)
-        vol[ijk[:, 0] - 1, ijk[:, 1] - 1, ijk[:, 2] - 1] = vals
-        grid.cell_data[field_name] = vol.ravel(order="F")
-
-        # If grain_id: also build RGB field (same as plot_snapshots_voxel)
-        if color_by == "grain_id":
-            vol_rgb = np.zeros((Nx, Ny, Nz, 3), dtype=float)
-            unique_g = np.unique(vals)
-            rgb_lut = {int(g): gid_to_rgb(int(g)) for g in unique_g}
-            rgb_vals = np.vstack([rgb_lut[int(g)] for g in vals])  # (Nvox,3)
-            vol_rgb[ijk[:, 0] - 1, ijk[:, 1] - 1, ijk[:, 2] - 1, :] = rgb_vals
-            grid.cell_data["RGB"] = vol_rgb.reshape(-1, 3, order="F")
-
-        return grid
-
-    field_name = str(color_by)
-    gA = build_grid(snapA, field_name)
-    gB = build_grid(snapB, field_name)
-
-    # ----------------------------
-    # Plotter integration
-    # ----------------------------
-    own_plotter = False
-    if plotter is None:
-        plotter = pv.Plotter(shape=(1, 2), window_size=window_size)
-        row = 0
-        col0 = 0
-        own_plotter = True
-
-    titleA = _title_for_snap(ia, snapA)
-    titleB = _title_for_snap(ib, snapB)
-
-    for j, (grid, title) in enumerate(((gA, titleA), (gB, titleB))):
-        plotter.subplot(row, col0 + j)
-        plotter.add_text(f"{title}\ncolor_by={color_by}", font_size=10)
-
-        if color_by == "grain_id":
-            # Use direct RGB -> identical look to plot_snapshots_voxel(..., color_by="grain_id")
-            plotter.add_mesh(
-                grid,
-                scalars="RGB",
-                rgb=True,
-                lighting=lighting,
-                show_edges=show_edges,
-            )
-        else:
-            # Scalar rendering for continuous or huge discrete ranges
-            vals = grid.cell_data[field_name]
-            if color_by == "voxel_id":
-                # avoid meaningless discrete colormap explosion
-                clim = (float(vals.min()), float(vals.max()))
-                cmap = "viridis"
-            else:
-                clim = (float(vals.min()), float(vals.max()))
-                cmap = "viridis"
-
-            plotter.add_mesh(
-                grid,
-                scalars=field_name,
-                cmap=cmap,
-                clim=clim,
-                lighting=lighting,
-                show_edges=show_edges,
-            )
-
-        plotter.show_axes()
-
-    if own_plotter:
-        plotter.link_views()
+    # Save (optional)
+    if out_png is not None:
+        out_png = Path(out_png)
+        out_png.parent.mkdir(parents=True, exist_ok=True)
+        fig.savefig(out_png, dpi=250, bbox_inches="tight")
 
     if show:
-        plotter.show()
+        plt.show()
 
-    return plotter, (ia, ib)
+    return fig
