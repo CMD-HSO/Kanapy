@@ -139,6 +139,18 @@ def plot_voxels_3D(data, Ngr=None, sliced=False, dual_phase=None,
     ax.set_ylim(top=Ny)
     ax.set_zlim(top=Nz)
     ax.set_box_aspect(asp_arr)
+    # add white backround for better visibility
+    fig.patch.set_facecolor('white')   # Figure-Hintergrund
+    ax.set_facecolor('white')          # Achsen-Hintergrund
+    for axis in (ax.xaxis, ax.yaxis, ax.zaxis):
+        axis.pane.set_facecolor((1, 1, 1, 1))
+        axis.pane.set_edgecolor('black')
+        axis.line.set_color('black')
+        axis.label.set_color('black')
+        axis.set_tick_params(colors='black')
+        axis._axinfo["grid"]['color'] = 'black'
+        axis._axinfo["grid"]['linewidth'] = 0.5
+
     if silent:
         return fig
     else:

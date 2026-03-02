@@ -1442,7 +1442,6 @@ def export2abaqus(nodes, file, grain_dict, voxel_dict, units: str ='um',
         f.write('** \n')
         f.write('*Output, history, variable=PRESELECT \n')
         f.write('*End Step \n')
-
     print('---->DONE! \n')
     return
 
@@ -1521,7 +1520,76 @@ def writeAbaqusPhase(grains, nsdv=200):
             f.write('{}\n'.format(float(grains[i + 1]['PhaseID'])))
     return
 """
+def write2losalamosfft(nodes, angles, file, grain_dict, voxel_dict,path='./',
+                  ialloy=None, grain_phase_dict=None):
+    """
+    Creates an Los Alamos FFT file with grain id phase id euler angles information.
 
+    Parameters
+    ----------
+    nodes
+    file
+    grain_dict
+    voxel_dict
+    ialloy
+    grain_phase_dict
+    """
+    if type(ialloy) is not list:
+        ialloy = [ialloy]
+    nall = len(ialloy)
+    if type(angles) is not dict:
+        # converting (N, 3) ndarray to dict
+        gr_ori_dict = dict()
+        for igr, ori in enumerate(angles):
+            gr_ori_dict[igr + 1] = ori
+    else:
+        gr_ori_dict = angles
+        nitem = len(gr_ori_dict.keys())
+    if file is None:
+        file = f'abq_px_losalamos_{nitem}_ori.inp'
+    path = os.path.normpath(path)
+    file = os.path.join(path, file)
+    all_elements = []
+    for k, v in grain_dict.items():
+        ori = gr_ori_dict[k]
+        if grain_phase_dict is None:
+            ip = 0
+        else:
+            ip = grain_phase_dict[k]
+            if ip > nall - 1:
+                continue
+        element_ids = v
+        for el in element_ids:
+            all_elements.append(( ori[0], ori[1], ori[2], k, ialloy[ip], el))
+    all_elements.sort(key=lambda tup: tup[5])
+    nx = len(np.unique(nodes[:, 0]))-1
+    ny = len(np.unique(nodes[:, 1]))-1
+    nz = len(np.unique(nodes[:, 2]))-1
+    # Element 1 → (z=1, y=1, x=1), Element 2 → (z=2, y=1, x=1), ..., Element nz*ny*nx → (z=nz, y=ny, x=nx)
+    el_to_zyx = {}
+    for el in range(1, nx * ny * nz +1):
+        el0 = el - 1
+        x = el0 // (ny * nz) + 1
+        y = (el0 % (ny * nz)) // nz + 1
+        z = (el0 % (ny * nz)) % nz + 1
+        el_to_zyx[el] = (z, y, x)
+    # Add z,y,x to all_elements
+    all_elements_with_zyx = []
+    for tup in all_elements:
+        o1, o2, o3, grain, phase, el = tup
+        z, y, x = el_to_zyx[el]
+        all_elements_with_zyx.append((o1, o2, o3, x, y, z, grain, phase))
+    all_elements = all_elements_with_zyx
+    # Create new grain IDs if Grain id not continuous
+    unique_grains = np.unique([tup[6] for tup in all_elements])
+    new_grain_dict = {old_id: new_id for new_id, old_id in enumerate(unique_grains, start=1)}
+    with open(file, 'w') as f:
+        for enum, (o1, o2, o3, x, y, z, grain, phase) in enumerate(all_elements, start=1):
+            f.write('{:.6f} {:.6f} {:.6f} {} {} {} {} {}\n'.format(
+                np.rad2deg(o1), np.rad2deg(o2), np.rad2deg(o3), x, y, z, new_grain_dict[grain], phase
+            ))
+
+    return
 
 def pickle2microstructure(file, path='./'):
     """

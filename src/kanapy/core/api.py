@@ -26,7 +26,7 @@ from datetime import datetime
 
 from .grains import calc_polygons
 from .entities import Simulation_Box
-from .input_output import export2abaqus, writeAbaqusMat, read_dump
+from .input_output import export2abaqus, writeAbaqusMat, read_dump, write2losalamosfft
 from .initializations import RVE_creator, mesh_creator
 from .packing import packingRoutine
 from .voxelization import voxelizationRoutine
@@ -1434,6 +1434,7 @@ class Microstructure(object):
                 file = nct + ntag + '_geom.inp'
             else:
                 file = self.name + ntag + '_geom.inp'
+        file_losalamos_fft = file
         path = os.path.normpath(path)
         file = os.path.join(path, file)
         periodic = self.rve.periodic
@@ -1448,6 +1449,11 @@ class Microstructure(object):
                       thermal=thermal,
                       crystal_plasticity = crystal_plasticity,
                       phase_props = phase_props, boundary_conditions = boundary_conditions)
+        # also write Los Alamos format file
+        # delete .inp from filename and add ori.txt
+        file_losalamos_fft = file_losalamos_fft[0:-4] + '_ori.txt'
+        write2losalamosfft(nodes, self.mesh.grain_ori_dict, file_losalamos_fft, grain_dict, voxel_dict,
+                      ialloy=ialloy, grain_phase_dict=grpd)
 
         # if orientations exist and ialloy is defined also write material file with Euler angles
         if not (self.mesh.grain_ori_dict is None or ialloy is None):
