@@ -118,7 +118,7 @@ def write_losalamos_ori(output_dir, meshname, nodes, elements, grain_elements, g
             ))
 
 
-def export_to_HSO(nodes_dict, output_dir, grain_dict, voxel_dict,grain_ori_dict,
+def export_to_HSO(nodes_dict, output_dir, filename, grain_dict, voxel_dict,grain_ori_dict,
                   units: str ='um',
                   gb_area=None, dual_phase=False, thermal=False,
                   ialloy=None, grain_phase_dict=None):
@@ -126,6 +126,28 @@ def export_to_HSO(nodes_dict, output_dir, grain_dict, voxel_dict,grain_ori_dict,
     Hauptfunktion zum Export von Kanapy Mikrostrukturen zu HSO / Los Alamos Input.
     mesh_obj: Microstructure.mesh
     output_dir: Zielordner
+
+    Parameter
+    ---------
+        - nodes_dict: dict {node_id: (x,y,z)}
+        - grain_dict: dict {grain_id: [element_ids]}
+        - voxel_dict: dict {element_id: [node1, node2, node3, node4, node5, node6, node7, node8]}
+        - grain_ori_dict: dict {grain_id: [euler1, euler2, euler3]}
+        - units: 'um' or 'nm'
+        - gb_area: dict {grain_id: area} optional, only needed for thermal simulations
+        - dual_phase: bool, whether to include phase information
+        - thermal: bool, whether to include grain boundary area information for thermal simulations
+        - ialloy: list of phase IDs for each grain, optional if dual_phase=False
+        - grain_phase_dict: dict {grain_id: phase_id} optional, only needed if dual_phase=True
+    
+    Returns
+    -------
+        - None, writes files to output_dir
+    
+    Raises
+    ------
+        - ValueError: if required parameters are missing or inconsistent
+    @author: Rene Zandomeni
     """
     if os.path.normpath(output_dir) =='.':
         output_dir = os.path.join(output_dir, 'HSO_Input')
@@ -137,7 +159,10 @@ def export_to_HSO(nodes_dict, output_dir, grain_dict, voxel_dict,grain_ori_dict,
         if not os.path.exists(output_dir):
             os.makedirs(output_dir)
             print(f"Created output directory: {output_dir}")
-    meshname = "KanapyRVE"
+    if filename is None:
+        meshname = "KanapyRVE"
+    else:
+        meshname = filename
     nodes = {i+1: coord for i, coord in enumerate(nodes_dict)}  # node_id startet bei 1
     elements = voxel_dict # element_id startet bei 1
     grain_elements = grain_dict  # {grain_id: [element_ids]}
