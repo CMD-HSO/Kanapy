@@ -436,7 +436,7 @@ class Microstructure(object):
         )
         
         # Geupdatete Knoten zurück ins Mesh schreiben
-        self.mesh.nodes = smoothed_nodes
+        self.mesh.nodes_smooth = smoothed_nodes
         
         print("Glättung abgeschlossen!")
     def smoothen_hex(self, smoothing_iterations=20, max_distortion_fraction=0.4):
@@ -528,7 +528,7 @@ class Microstructure(object):
         disp[:,2] = np.clip(disp[:,2], -max_distortion_fraction * dz, max_distortion_fraction * dz)
 
         # --- 6. Originales Array exakt an Ort und Stelle updaten ---
-        self.mesh.nodes = original_nodes + disp
+        self.mesh.nodes_smooth = original_nodes + disp
         
         print(f"Graph-Glättung abgeschlossen ({smoothing_iterations} Iterationen).")
 
@@ -1652,13 +1652,53 @@ class Microstructure(object):
     def write_HSO_files(self, nodes=None, file=None, path='./', voxel_dict=None, grain_dict=None,
                         dual_phase=False, units=None, ialloy=None):
         """
+            Write the abaqus input deck files for usage at the HSO Group CMD
+            This method generates an Abaqus input file for the current RVE.
+
+        Parameter
+        ---------
+            - nodes : str or array-like, optional
+                Defines the mesh to write:
+                - 'voxels', 'v' : use voxelized mesh
+                - 'smooth', 's' : use smoothened mesh
+                - array-like : explicit nodal coordinates
+            Default is None, automatically selecting available mesh.
+            - file : str, optional
+                Filename for the Abaqus input deck. Default is auto-generated.
+            - path : str, optional
+                Directory path to save the input deck. Default is './'.
+            - voxel_dict : dict, optional
+                Dictionary with voxel information. Default is `self.mesh.voxel_dict`.
+            - grain_dict : dict, optional
+                Dictionary mapping grain IDs to nodes. Default is `self.mesh.grain_dict`.
+            - dual_phase : bool, optional
+                If True, generate input for dual-phase materials. Default is self.dual_phase.
+            - units : str, optional
+                Units for the model, 'mm' or 'um'. Default is `self.rve.units`.
+            - ialloy : list or object, optional
+                Material definitions for each phase. Default is `self.rve.ialloy`.
         
+        Returns
+        -------
+            None, writes HSO abaqus output files to specified path.
+
+        Raises
+        ------
+            - ValueError: if required parameters are missing or inconsistent
+        
+        @author: Rene Zandomeni
+
         """
         if nodes is None:
             if self.mesh.nodes_smooth is not None and 'GBarea' in self.geometry.keys():
                 logging.warning('\nWarning: No argument "nodes" is given, will write smoothened structure')
                 nodes = self.mesh.nodes_smooth
                 faces = self.geometry['GBarea']
+                ntag = '_smooth'
+            elif self.mesh.nodes_smooth is not None:
+                logging.warning('\nWarning: No argument "nodes" is given, will write smoothened structure')
+                nodes = self.mesh.nodes_smooth
+                faces = None
                 ntag = '_smooth'
             elif self.mesh.nodes is not None:
                 logging.warning('\nWarning: No argument "nodes" is given, will write voxelized structure')
@@ -1674,6 +1714,10 @@ class Microstructure(object):
             if self.mesh.nodes_smooth is not None and 'GBarea' in self.geometry.keys():
                 nodes = self.mesh.nodes_smooth
                 faces = self.geometry['GBarea']  # use tet elements for smoothened structure
+                ntag = '_smooth'
+            elif self.mesh.nodes_smooth is not None:
+                nodes = self.mesh.nodes_smooth
+                faces = None
                 ntag = '_smooth'
             else:
                 raise ValueError('No information about smoothed microstructure. Run smoothen first.')
@@ -1722,7 +1766,7 @@ class Microstructure(object):
                 file = self.name + ntag + '_geom.inp'
         path = os.path.normpath(path)
 
-        export_to_HSO(nodes, path, grain_dict, voxel_dict, self.mesh.grain_ori_dict, units=units,
+        export_to_HSO(nodes, path,file, grain_dict, voxel_dict, self.mesh.grain_ori_dict, units=units,
                       gb_area=faces, dual_phase=dual_phase,
                       ialloy=ialloy, grain_phase_dict=grpd)
 
