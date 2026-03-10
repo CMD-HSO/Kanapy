@@ -28,6 +28,7 @@ from datetime import datetime
 from .grains import calc_polygons
 from .entities import Simulation_Box
 from .input_output import export2abaqus, writeAbaqusMat, read_dump, write2losalamosfft
+from .HSO_io import export_to_HSO
 from .initializations import RVE_creator, mesh_creator
 from .packing import packingRoutine
 from .voxelization import voxelizationRoutine
@@ -1647,6 +1648,83 @@ class Microstructure(object):
                            file=file[0:-8] + 'mat.inp',
                            grain_phase_dict=grpd, nsdv=nsdv)
         return file
+    
+    def write_HSO_files(self, nodes=None, file=None, path='./', voxel_dict=None, grain_dict=None,
+                        dual_phase=False, units=None, ialloy=None):
+        """
+        
+        """
+        if nodes is None:
+            if self.mesh.nodes_smooth is not None and 'GBarea' in self.geometry.keys():
+                logging.warning('\nWarning: No argument "nodes" is given, will write smoothened structure')
+                nodes = self.mesh.nodes_smooth
+                faces = self.geometry['GBarea']
+                ntag = '_smooth'
+            elif self.mesh.nodes is not None:
+                logging.warning('\nWarning: No argument "nodes" is given, will write voxelized structure')
+                nodes = self.mesh.nodes
+                faces = None
+                ntag = '_voxels'
+            else:
+                raise ValueError('No information about voxelized microstructure. Run voxelize first.')
+        elif type(nodes) is not str:
+            faces = None
+            ntag = '_voxels'
+        elif nodes.lower() in ['smooth', 's']:
+            if self.mesh.nodes_smooth is not None and 'GBarea' in self.geometry.keys():
+                nodes = self.mesh.nodes_smooth
+                faces = self.geometry['GBarea']  # use tet elements for smoothened structure
+                ntag = '_smooth'
+            else:
+                raise ValueError('No information about smoothed microstructure. Run smoothen first.')
+        elif nodes.lower() in ['voxels', 'v', 'voxel']:
+            if self.mesh.nodes is not None:
+                nodes = self.mesh.nodes
+                faces = None  # use brick elements for voxel structure
+                ntag = '_voxels'
+            else:
+                raise ValueError('No information about voxelized microstructure. Run voxelize first.')
+        else:
+            raise ValueError('Wrong value for parameter "nodes". Must be either "smooth" ' +
+                             f'or "voxels", not {nodes}')
+        if voxel_dict is None:
+            voxel_dict = self.mesh.voxel_dict
+        if units is None:
+            units = self.rve.units
+        elif (not units == 'mm') and (not units == 'um'):
+            raise ValueError(f'Units must be either "mm" or "um", not {units}.')
+        if dual_phase:
+            nct = 'abq_dual_phase'
+            if grain_dict is None:
+                grain_dict = dict()
+                for i in range(self.nphases):
+                    grain_dict[i] = list()
+                for igr, ip in self.mesh.grain_phase_dict.items():
+                    grain_dict[ip] = np.concatenate(
+                        [grain_dict[ip], self.mesh.grain_dict[igr]])
+        else:
+            if grain_dict is None:
+                grain_dict = self.mesh.grain_dict
+            nct = f'abq_px_{len(grain_dict)}'
+        if ialloy is None:
+            ialloy = self.rve.ialloy
+        if type(ialloy) is list and len(ialloy) > self.nphases:
+            raise ValueError('List of values in ialloy is larger than number of phases in RVE.' +
+                             f'({len(ialloy)} > {self.nphases})')
+        if self.nphases > 1:
+            grpd = self.mesh.grain_phase_dict
+        else:
+            grpd = None
+        if file is None:
+            if self.name == 'Microstructure':
+                file = nct + ntag + '_geom.inp'
+            else:
+                file = self.name + ntag + '_geom.inp'
+        path = os.path.normpath(path)
+
+        export_to_HSO(nodes, path, grain_dict, voxel_dict, self.mesh.grain_ori_dict, units=units,
+                      gb_area=faces, dual_phase=dual_phase,
+                      ialloy=ialloy, grain_phase_dict=grpd)
 
     def write_abq_ori(self, ialloy=None, ori=None, file=None, path='./', nsdv=200):
         """
