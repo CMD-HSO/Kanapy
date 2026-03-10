@@ -20,6 +20,7 @@ import orix
 import numpy as np
 import matplotlib.pyplot as plt
 from scipy.spatial import Delaunay
+from scipy.ndimage import uniform_filter
 from typing import Dict, Any, List, Optional, Union
 from importlib.metadata import version as pkg_version
 from datetime import datetime
@@ -30,7 +31,7 @@ from .input_output import export2abaqus, writeAbaqusMat, read_dump, write2losala
 from .initializations import RVE_creator, mesh_creator
 from .packing import packingRoutine
 from .voxelization import voxelizationRoutine
-from .smoothingGB import smoothingRoutine
+from .smoothingGB import smoothingRoutine, smoothingRoutine_custom
 from .rve_stats import get_stats_vox, get_stats_part, get_stats_poly
 from .plotting import plot_init_stats, plot_voxels_3D, plot_ellipsoids_3D, \
     plot_polygons_3D, plot_output_stats, plot_particles_3D
@@ -403,6 +404,189 @@ class Microstructure(object):
             smoothingRoutine(nodes_v, voxel_dict, grain_dict)
         if isinstance(self.geometry, dict):
             self.geometry['GBfaces'] = grain_facesDict
+    
+    #################################################################################################
+    ### smoothen for voxel mehses
+    #################################################################################################
+    def smoothen_hex_robust(self, N=30, k=3.0, c=18.0, dt=0.2):
+        """
+        Uses integrated Kanapy Spring-Mass-Anchor smoothing for abaqus compatibility
+        This method smooths the grain boundaries directly on the given topologie without new
+        node ordering.
+
+        Parameter
+        ---------
+        - N : number of iterations (default 30)
+        - k : spring constant (default: 3.0) - higher = stronger spring forces, but also more instability
+        - c : damping constant (default: 18.0) - higher = stronger damping, but also more instability
+        - dt : time step (default: 0.2) - smaller = more stable but slower smoothing
+        """
+        # Falls die Funktion in einem bestimmten Kanapy-Modul liegt, musst du sie hier importieren.
+        # Beispiel: from kanapy.core.smoothing import smoothingRoutine
+        
+        print("Starte physikalische Netzglättung (Kanapy Spring-Mass-System)...")
+        
+        # Aufruf der integrierten Routine
+        smoothed_nodes, grain_faces = smoothingRoutine_custom(
+            nodes_v = self.mesh.nodes,
+            elmtDict = self.mesh.voxel_dict,
+            elmtSetDict = self.mesh.grain_dict,
+            N=N, k=k, c=c, dt=dt
+        )
+        
+        # Geupdatete Knoten zurück ins Mesh schreiben
+        self.mesh.nodes = smoothed_nodes
+        
+        print("Glättung abgeschlossen!")
+    def smoothen_hex(self, smoothing_iterations=20, max_distortion_fraction=0.4):
+        """
+        Glättet die Korngrenzen direkt auf der Topologie, ohne die Knoten-Sortierung 
+        zu verändern. Garantiert einen sauberen Abaqus-Export ohne Lücken im Mesh.
+        """
+        import numpy as np
+        
+        nodes = self.mesh.nodes.copy()
+        original_nodes = nodes.copy()
+        voxel_dict = self.mesh.voxel_dict
+        grain_dict = self.mesh.grain_dict
+        
+        num_nodes = len(nodes)
+        
+        # --- 1. Topologie aufbauen ---
+        node_grain_ids = [set() for _ in range(num_nodes)]
+        node_neighbors = [set() for _ in range(num_nodes)]
+        
+        # Kanten eines C3D8-Hexaeders (Verbindung der lokalen Knoten 0-7)
+        hex_edges = [(0,1), (1,2), (2,3), (3,0),  # Boden
+                     (4,5), (5,6), (6,7), (7,4),  # Deckel
+                     (0,4), (1,5), (2,6), (3,7)]  # Senkrechte Kanten
+        
+        # Prüfen, ob die Voxel-Knoten-IDs 0-basiert oder 1-basiert sind (für Abaqus)
+        sample_hex = next(iter(voxel_dict.values()))
+        offset = 1 if min(sample_hex) > 0 else 0
+        
+        for grain_id, voxel_ids in grain_dict.items():
+            for v_id in voxel_ids:
+                hex_nodes = voxel_dict[v_id]
+                
+                # Jedem Knoten die aktuelle Grain-ID zuweisen
+                for idx in hex_nodes:
+                    node_idx = idx - offset
+                    node_grain_ids[node_idx].add(grain_id)
+                
+                # Nachbarn über die Kanten des Hexaeders verknüpfen
+                for e1, e2 in hex_edges:
+                    n1 = hex_nodes[e1] - offset
+                    n2 = hex_nodes[e2] - offset
+                    node_neighbors[n1].add(n2)
+                    node_neighbors[n2].add(n1)
+
+        # --- 2. Knoten an den Korngrenzen identifizieren ---
+        # Ein Knoten liegt auf einer Grenze, wenn er zu mehr als einem Korn gehört
+        is_gb_node = np.array([len(g_ids) > 1 for g_ids in node_grain_ids])
+        
+        # Äußere RVE-Grenzen ermitteln und fixieren
+        x_min, x_max = nodes[:,0].min(), nodes[:,0].max()
+        y_min, y_max = nodes[:,1].min(), nodes[:,1].max()
+        z_min, z_max = nodes[:,2].min(), nodes[:,2].max()
+        
+        tol = 1e-6
+        is_outer_boundary = (
+            (np.abs(nodes[:,0] - x_min) < tol) | (np.abs(nodes[:,0] - x_max) < tol) |
+            (np.abs(nodes[:,1] - y_min) < tol) | (np.abs(nodes[:,1] - y_max) < tol) |
+            (np.abs(nodes[:,2] - z_min) < tol) | (np.abs(nodes[:,2] - z_max) < tol)
+        )
+        
+        # Wir bewegen NUR Korngrenzen, die NICHT auf der RVE-Außenhülle liegen
+        movable = is_gb_node & (~is_outer_boundary)
+        
+        # --- 3. Maximale Verschiebungs-Distanz (Distortion) berechnen ---
+        nx, ny, nz = self.rve.dim
+        dx = (x_max - x_min) / nx
+        dy = (y_max - y_min) / ny
+        dz = (z_max - z_min) / nz
+
+        # --- 4. Glättung (Iterativer Laplacian auf dem Graphen) ---
+        # --- 4. Glättung (Iterativer Laplacian auf dem Korngrenzen-Netzwerk) ---
+        for _ in range(smoothing_iterations):
+            new_nodes = nodes.copy()
+            for i in range(num_nodes):
+                if movable[i]:
+                    # DER TRICK: Wir mitteln nur mit Nachbarn, die EBENFALLS auf der Grenze liegen
+                    gb_neighbors = [n for n in node_neighbors[i] if is_gb_node[n]]
+                    
+                    if len(gb_neighbors) > 0:
+                        # Setze den Knoten auf den Mittelwert seiner Korngrenzen-Nachbarn
+                        new_nodes[i] = np.mean(nodes[gb_neighbors], axis=0)
+            nodes = new_nodes
+
+        # --- 5. Verzerrung limitieren (Hexaeder vor Invertierung schützen) ---
+        disp = nodes - original_nodes
+        disp[:,0] = np.clip(disp[:,0], -max_distortion_fraction * dx, max_distortion_fraction * dx)
+        disp[:,1] = np.clip(disp[:,1], -max_distortion_fraction * dy, max_distortion_fraction * dy)
+        disp[:,2] = np.clip(disp[:,2], -max_distortion_fraction * dz, max_distortion_fraction * dz)
+
+        # --- 6. Originales Array exakt an Ort und Stelle updaten ---
+        self.mesh.nodes = original_nodes + disp
+        
+        print(f"Graph-Glättung abgeschlossen ({smoothing_iterations} Iterationen).")
+
+    def generate_orifromfile(self, file):
+        """
+        Generate grain orientations from an Los Alamos fft file *ori.txt
+        File columns: phi1 PHI phi2 x y z GrainID PhaseID
+
+        Parameter
+        ---------
+        file : str
+            Path to the *ori.txt file containing orientation and grain information.
+
+        Returns
+        -------
+        None
+            The generated orientations are stored in `self.mesh.grain_ori_dict` and
+            `self.mesh.texture` is updated accordingly.
+
+        Raises
+        ------
+        FileNotFoundError
+            - If the specified file does not exist.
+        ValueError
+            - If grain geometry is not defined (i.e., `self.mesh.grains` is None).
+            - If the number of grains in the mesh is larger than in the orientation file, which may indicate a mismatch between the voxelized microstructure and the provided orientations.
+
+        """
+        # load orientation file
+        if file is None or not os.path.isfile(file):
+            raise FileNotFoundError(f"File: '{file}' does not exist in the current working directory!")
+        elif self.mesh is None or self.mesh.grains is None:
+            raise ValueError('No information about voxelized microstructure. Run voxelize first.')
+        else:
+            orientations = np.loadtxt(file, delimiter=' ')
+        # columns: phi1 PHI phi2 x y z GrainID PhaseID
+        phi1 = orientations[:, 0]
+        PHI = orientations[:, 1]
+        phi2 = orientations[:, 2]
+        grain_ids = orientations[:, 6].astype(int)
+
+        # extract one orientation per grain
+        ori_dict_old = {}
+        for p1 , P , p2, gid in zip(phi1, PHI, phi2, grain_ids):
+            if gid not in ori_dict_old.keys():
+                ori_dict_old[gid] = [p1, P, p2]
+        # assign orientations to grains in mesh
+        new_grains = list(self.mesh.grain_dict.keys())
+        old_grains = sorted(ori_dict_old.keys())
+
+        if len(new_grains) != len(old_grains):
+            raise ValueError('Mismatch between the number of grains in the mesh and the orientation file.')
+        ori_dict = {}
+        for i, gid in enumerate(new_grains):
+            ori_dict[gid] = ori_dict_old[old_grains[i]]
+        self.mesh.grain_ori_dict = ori_dict
+    #################################################################################################
+    ### end HSO
+    #################################################################################################     
 
     def generate_grains(self):
         """
@@ -1451,8 +1635,11 @@ class Microstructure(object):
         # also write Los Alamos format file
         # delete .inp from filename and add ori.txt
         file_losalamos_fft = file_losalamos_fft[0:-4] + '_ori.txt'
-        write2losalamosfft(nodes, self.mesh.grain_ori_dict, file_losalamos_fft, grain_dict, voxel_dict,
-                      ialloy=ialloy, grain_phase_dict=grpd)
+        if not (self.mesh.grain_ori_dict is None):
+            write2losalamosfft(nodes, self.mesh.grain_ori_dict, file_losalamos_fft, grain_dict, voxel_dict,
+                        ialloy=ialloy, grain_phase_dict=grpd)
+        else:
+            logging.warning('No grain orientations available. Can not write Los Alamos FFT file without orientations.')
 
         # if orientations exist and ialloy is defined also write material file with Euler angles
         if not (self.mesh.grain_ori_dict is None or ialloy is None):
