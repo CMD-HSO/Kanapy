@@ -1534,6 +1534,10 @@ def write2losalamosfft(nodes, angles, file, grain_dict, voxel_dict,path='./',
     ialloy
     grain_phase_dict
     """
+    # check if ialloy is given if not set value as 1
+    if ialloy is None:
+        logging.warning('ialloy not given, setting value to 1')
+        ialloy = 1
     if type(ialloy) is not list:
         ialloy = [ialloy]
     nall = len(ialloy)
