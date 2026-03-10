@@ -418,3 +418,22 @@ def smoothingRoutine(nodes_v, elmtDict, elmtSetDict):
     nodes_s = np.array([[n.px, n.py, n.pz] for n in allNodes])
                
     return nodes_s, grain_facesDict
+
+def smoothingRoutine_custom(nodes_v, elmtDict, elmtSetDict, N=30, k=3.0, c=18.0, dt=0.2):
+    
+    # ... (Dein bisheriger Code zum Setup) ...
+    xvals, yvals, zvals = nodes_v[:,0], nodes_v[:,1], nodes_v[:,2]
+    RVE_xmin, RVE_xmax = min(xvals), max(xvals)
+    RVE_ymin, RVE_ymax = min(yvals), max(yvals)
+    RVE_zmin, RVE_zmax = min(zvals), max(zvals)
+    
+    grain_facesDict = readGrainFaces(nodes_v,elmtDict,elmtSetDict)
+    allNodes,anchDict = initalizeSystem(nodes_v,grain_facesDict)
+    
+    # HIER KOMMEN JETZT DIE VARIABLEN ZUM EINSATZ:
+    allNodes = relaxSystem(allNodes, anchDict, dt, N, k, c, 
+                           RVE_xmin, RVE_xmax, RVE_ymin, RVE_ymax, RVE_zmin, RVE_zmax)
+            
+    nodes_s = np.array([[n.px, n.py, n.pz] for n in allNodes])
+                
+    return nodes_s, grain_facesDict
