@@ -421,12 +421,37 @@ class Microstructure(object):
         - k : spring constant (default: 3.0) - higher = stronger spring forces, but also more instability
         - c : damping constant (default: 18.0) - higher = stronger damping, but also more instability
         - dt : time step (default: 0.2) - smaller = more stable but slower smoothing
+        
+        Returns
+        -------
+        None
+            The smoothed nodes are stored in `self.mesh.nodes_smooth`. Grain boundary
+            faces are optionally stored in `self.geometry['GBfaces']`.
+        Raises
+        ------
+        ValueError
+            If `nodes_v` is None and `self.mesh.nodes` is not available.
+        AttributeError
+            If `self.mesh` is not initialized before calling `smoothen_hex_robust()`.
+
+        Notes
+        -----
+        - Requires `self.mesh` to be initialized by `voxelize()`.
+        - Updates `self.mesh.nodes_smooth` with smoothed node coordinates.
+        - Adds 'GBfaces' entry to `self.geometry` if it exists.
         """
         # Falls die Funktion in einem bestimmten Kanapy-Modul liegt, musst du sie hier importieren.
         # Beispiel: from kanapy.core.smoothing import smoothingRoutine
         
         print("Starte physikalische Netzglättung (Kanapy Spring-Mass-System)...")
-        
+        if nodes_v is None:
+            nodes_v = self.mesh.nodes
+            if nodes_v is None:
+                raise ValueError('No nodes_v in smoothen. Run voxelize first.')
+        if voxel_dict is None:
+            voxel_dict = self.mesh.voxel_dict
+        if grain_dict is None:
+            grain_dict = self.mesh.grain_dict
         # Aufruf der integrierten Routine
         smoothed_nodes, grain_faces = smoothingRoutine_custom(
             nodes_v = self.mesh.nodes,
@@ -436,7 +461,10 @@ class Microstructure(object):
         )
         
         # Geupdatete Knoten zurück ins Mesh schreiben
+         
         self.mesh.nodes_smooth = smoothed_nodes
+        if isinstance(self.geometry, dict):
+            self.geometry['GBfaces'] = grain_facesDict
         
         print("Glättung abgeschlossen!")
     def smoothen_hex(self, smoothing_iterations=20, max_distortion_fraction=0.4):
@@ -794,6 +822,50 @@ class Microstructure(object):
                         ori_dict[igr] = ori_rve[ind, :]
         self.mesh.grain_ori_dict = ori_dict
         return
+    
+    def assign_orientations(self, old_microstructure):
+        """
+        Assign orientations from an old Microstructure to the current one.
+        Assumes same number of grains and same grain IDs.
+
+        Parameters
+        ----------
+        old_microstructure : Microstructure
+            The microstructure from which to copy grain orientations.
+        
+        Returns
+        -------
+        None
+            The orientations from the old microstructure are assigned to the current mesh's `grain_ori_dict`.
+        
+        Raises
+        ------
+        ValueError
+            - If the old microstructure does not have orientations defined.
+            - If the number of grains in the old and new microstructures differ.
+            - If grain IDs in the new mesh are not found in the old orientations.
+
+        @author: Rene Zandomeni
+        
+        """
+        if old_microstructure.mesh.grain_ori_dict is None:
+            raise ValueError("Old microstructure has no orientations!")
+
+        old_ori = old_microstructure.mesh.grain_ori_dict
+        new_mesh = self.mesh
+
+        if len(old_ori) != len(new_mesh.grain_dict):
+            raise ValueError("Number of grains differs between old and new mesh!")
+
+        # Orientierungen 1:1 zuweisen
+        new_ori_dict = {}
+        for gid in new_mesh.grain_dict.keys():
+            if gid in old_ori:
+                new_ori_dict[gid] = old_ori[gid]
+            else:
+                raise ValueError(f"Grain ID {gid} not found in old orientations!")
+
+        new_mesh.grain_ori_dict = new_ori_dict
 
     """
     --------     Plotting methods          --------
