@@ -57,8 +57,11 @@ def write_nodes_elements(output_dir, meshname, nodes, elements):
 def write_losalamos_ori(output_dir, meshname, nodes, elements, grain_elements, grain_orient, phase_elements=None, ialloy=None):
     outdir = os.path.join(output_dir, "DREAM3DData")
     os.makedirs(outdir, exist_ok=True)
-    base = os.path.join(outdir, meshname + "_ori.txt")
-
+    if meshname is not None:
+        base = os.path.join(outdir, meshname + "_ori.txt")
+        file = base
+    else:
+        file = f'abq_px_losalamos_{nitem}_ori.txt'
     if ialloy is None:
         logging.warning('ialloy not given, setting value to 1')
         ialloy = 1
@@ -74,7 +77,6 @@ def write_losalamos_ori(output_dir, meshname, nodes, elements, grain_elements, g
     else:
         gr_ori_dict = grain_orient
         nitem = len(gr_ori_dict.keys())
-    file = f'abq_px_losalamos_{nitem}_ori.inp'
     path = os.path.normpath(outdir)
     file = os.path.join(path, file)
     all_elements = []
