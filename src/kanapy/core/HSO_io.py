@@ -54,69 +54,99 @@ def write_nodes_elements(output_dir, meshname, nodes, elements):
             f.write('{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}\n'.format(
                 k, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]))
 
-def write_losalamos_ori(output_dir, meshname, nodes, elements, grain_elements, grain_orient, phase_elements=None, ialloy=None):
+import os
+import numpy as np
+import logging
+
+
+def write_losalamos_ori(output_dir, meshname, nodes, elements,
+                        grain_elements, grain_orient,
+                        phase_elements=None, ialloy=None):
+
     outdir = os.path.join(output_dir, "DREAM3DData")
     os.makedirs(outdir, exist_ok=True)
+
     if meshname is not None:
-        base = os.path.join(outdir, meshname + "_ori.txt")
-        file = base
+        file = os.path.join(outdir, meshname + "_ori.txt")
     else:
-        file = f'abq_px_losalamos_{nitem}_ori.txt'
+        nitem = len(grain_orient)
+        file = os.path.join(outdir, f'abq_px_losalamos_{nitem}_ori.txt')
+
+    # alloy handling
     if ialloy is None:
         logging.warning('ialloy not given, setting value to 1')
         ialloy = 1
-    if type(ialloy) is not list:
+
+    if not isinstance(ialloy, list):
         ialloy = [ialloy]
+
     nall = len(ialloy)
-    print(nall)
-    if type(grain_orient) is not dict:
-        # converting (N, 3) ndarray to dict
-        gr_ori_dict = dict()
-        for igr, ori in enumerate(grain_orient):
-            gr_ori_dict[igr + 1] = ori
+
+    # orientation dictionary
+    if not isinstance(grain_orient, dict):
+        gr_ori_dict = {i + 1: ori for i, ori in enumerate(grain_orient)}
     else:
         gr_ori_dict = grain_orient
-        nitem = len(gr_ori_dict.keys())
-    path = os.path.normpath(outdir)
-    file = os.path.join(path, file)
+
+    # build element list
     all_elements = []
-    for k, v in grain_elements.items():
-        ori = gr_ori_dict[k]
+
+    for grain_id, element_ids in grain_elements.items():
+
+        ori = gr_ori_dict[grain_id]
+
         if phase_elements is None:
             ip = 0
         else:
-            ip = phase_elements[k]
+            ip = phase_elements[grain_id]
             if ip > nall - 1:
                 continue
-        element_ids = v
+
+        phase = ialloy[ip]
+
         for el in element_ids:
-            all_elements.append(( ori[0], ori[1], ori[2], k, ialloy[ip], el))
+            all_elements.append((ori[0], ori[1], ori[2], grain_id, phase, el))
+
+    # identical sorting as original
     all_elements.sort(key=lambda tup: tup[5])
-    nx = len(np.unique(nodes[:, 0]))-1
-    ny = len(np.unique(nodes[:, 1]))-1
-    nz = len(np.unique(nodes[:, 2]))-1
-    # Element 1 → (z=1, y=1, x=1), Element 2 → (z=2, y=1, x=1), ..., Element nz*ny*nx → (z=nz, y=ny, x=nx)
-    el_to_zyx = {}
-    for el in range(1, nx * ny * nz +1):
+
+    # compute voxel grid dimensions
+    nx = len(np.unique(nodes[:, 0])) - 1
+    ny = len(np.unique(nodes[:, 1])) - 1
+    nz = len(np.unique(nodes[:, 2])) - 1
+
+    # compute z,y,x directly (no lookup dictionary)
+    all_elements_with_zyx = []
+
+    for o1, o2, o3, grain, phase, el in all_elements:
+
         el0 = el - 1
         x = el0 // (ny * nz) + 1
         y = (el0 % (ny * nz)) // nz + 1
         z = (el0 % (ny * nz)) % nz + 1
-        el_to_zyx[el] = (z, y, x)
-    # Add z,y,x to all_elements
-    all_elements_with_zyx = []
-    for tup in all_elements:
-        o1, o2, o3, grain, phase, el = tup
-        z, y, x = el_to_zyx[el]
+
         all_elements_with_zyx.append((o1, o2, o3, x, y, z, grain, phase))
+
     all_elements = all_elements_with_zyx
-    # Create new grain IDs if Grain id not continuous
-    unique_grains = np.unique([tup[6] for tup in all_elements])
+
+    # faster unique grain detection
+    unique_grains = sorted({tup[6] for tup in all_elements})
     new_grain_dict = {old_id: new_id for new_id, old_id in enumerate(unique_grains, start=1)}
+
+    # local references for speed
+    rad2deg = np.rad2deg
+    grain_map = new_grain_dict
+
+    # write file
     with open(file, 'w') as f:
-        for enum, (o1, o2, o3, x, y, z, grain, phase) in enumerate(all_elements, start=1):
+        for o1, o2, o3, x, y, z, grain, phase in all_elements:
             f.write('{:.6f} {:.6f} {:.6f} {} {} {} {} {}\n'.format(
-                np.rad2deg(o1), np.rad2deg(o2), np.rad2deg(o3), x, y, z, new_grain_dict[grain], phase
+                rad2deg(o1),
+                rad2deg(o2),
+                rad2deg(o3),
+                x, y, z,
+                grain_map[grain],
+                phase
             ))
 
 
