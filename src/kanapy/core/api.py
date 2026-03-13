@@ -2617,7 +2617,7 @@ class Microstructure(object):
                     "Description": 'Node list per voxel',
                     "Type": 'int',
                     "Shape": (len(self.mesh.voxel_dict.keys()), 8),
-                    "Values": [int(val) for val in self.mesh.voxel_dict.values()],
+                    "Values": [list(val) for val in self.mesh.voxel_dict.values()],
                 }
             }
 
