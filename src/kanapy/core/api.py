@@ -409,7 +409,7 @@ class Microstructure(object):
     #################################################################################################
     ### smoothen for voxel mehses
     #################################################################################################
-    def smoothen_hex_robust(self, N=30, k=3.0, c=18.0, dt=0.2):
+    def smoothen_hex_robust(self,nodes_v=None, voxel_dict=None,grain_dict=None, N=30, k=3.0, c=18.0, dt=0.2):
         """
         Uses integrated Kanapy Spring-Mass-Anchor smoothing for abaqus compatibility
         This method smooths the grain boundaries directly on the given topologie without new
@@ -464,7 +464,7 @@ class Microstructure(object):
          
         self.mesh.nodes_smooth = smoothed_nodes
         if isinstance(self.geometry, dict):
-            self.geometry['GBfaces'] = grain_facesDict
+            self.geometry['GBfaces'] = grain_faces
         
         print("Glättung abgeschlossen!")
     def smoothen_hex(self, smoothing_iterations=20, max_distortion_fraction=0.4):
