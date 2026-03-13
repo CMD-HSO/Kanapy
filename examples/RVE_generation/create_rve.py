@@ -32,6 +32,7 @@ ms.pack()  # perform particle simulation to distribute grain nuclei in RVE volum
 #ms.plot_ellipsoids()  # plot final configuration of particles
 ms.voxelize()  # create structured mesh and assign voxels to grains according to particles
 ms.generate_orientations('random', ang=[0, 45, 0], omega=7.5)
+ms.write_voxels()
 ms.write_HSO_files(path='./Test')  # write HSO / Los Alamos input files for DREAM.3D
 ms.write_abq()
 ms.plot_voxels(sliced=True)  # plot voxels colored according to grain number
