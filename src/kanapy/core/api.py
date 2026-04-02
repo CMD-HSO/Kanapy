@@ -1542,6 +1542,25 @@ class Microstructure(object):
         self.output_ang(cut=cut, data=data, plot=True, save_files=False,
                         pos=pos, fname=fname, dual_phase=dual_phase,
                         save_plot=save_files)
+    """
+    --------        copy ms methods        --------
+    """
+    def clone_microstructure(self):
+        ms_new = Microstructure(descriptor=self.descriptor, name=self.name + "_copy")
+
+        # Basisdaten übernehmen
+        ms_new.nphases = self.nphases
+        ms_new.precipit = self.precipit
+
+        # RVE kopieren (vorsichtig!)
+        ms_new.rve = self.rve  # OK wenn read-only
+        ms_new.simbox = self.simbox
+
+        # Partikel kopieren (wichtig für voxelize!)
+        if self.particles is not None:
+            ms_new.particles =self.particles  # falls möglich
+
+        return ms_new
 
     """
     --------        Import/Export methods        --------
