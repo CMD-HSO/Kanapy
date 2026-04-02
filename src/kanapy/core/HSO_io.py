@@ -30,12 +30,16 @@ def discretize_positions(centers):
         idx_map[eid] = (xmap[round(x,6)], ymap[round(y,6)], zmap[round(z,6)])
     return idx_map
 
-def renumber_grain_ids(grain_elements, grain_orient):
+def renumber_grain_ids(grain_elements, grain_orient, grain_phase=None):
     old_ids = sorted(grain_elements.keys())
     mapping = {old_gid: new_gid for new_gid, old_gid in enumerate(old_ids, start=1)}
     new_grain_elements = {mapping[gid]: eids for gid, eids in grain_elements.items()}
     new_grain_orient = {mapping[gid]: ori for gid, ori in grain_orient.items()}
-    return new_grain_elements, new_grain_orient, mapping
+    if grain_phase is not None:
+        new_grain_phase = {mapping[gid]: phase for gid, phase in grain_phase.items()}
+    else:
+        new_grain_phase = None
+    return new_grain_elements, new_grain_orient, new_grain_phase, mapping
 
 def write_nodes_elements(output_dir, meshname, nodes, elements):
     outdir = os.path.join(output_dir, "DREAM3DData")
@@ -202,7 +206,7 @@ def export_to_HSO(nodes_dict, output_dir, filename, grain_dict, voxel_dict,grain
     grain_phase_elements = grain_phase_dict  # optional
 
     # optional remap GrainIDs
-    grain_elements, grain_orient, mapping = renumber_grain_ids(grain_elements, grain_orient)
+    grain_elements, grain_orient, grain_phase_elements, mapping = renumber_grain_ids(grain_elements, grain_orient, grain_phase_elements)
 
     write_nodes_elements(output_dir, meshname, nodes, elements)
     write_losalamos_ori(output_dir, meshname, nodes_dict, elements, grain_elements, grain_orient, grain_phase_elements,ialloy)
