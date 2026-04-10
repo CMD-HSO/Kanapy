@@ -1569,13 +1569,13 @@ def write2losalamosfft(nodes, angles, file, grain_dict, voxel_dict,path='./',
     nx = len(np.unique(nodes[:, 0]))-1
     ny = len(np.unique(nodes[:, 1]))-1
     nz = len(np.unique(nodes[:, 2]))-1
-    # Element 1 → (z=1, y=1, x=1), Element 2 → (z=2, y=1, x=1), ..., Element nz*ny*nx → (z=nz, y=ny, x=nx)
+    # Element 1 → (z=1, y=1, x=1), Element 2 → (z=1, y=1, x=2), ..., Element nz*ny*nx → (z=nz, y=ny, x=nx)
     el_to_zyx = {}
     for el in range(1, nx * ny * nz +1):
         el0 = el - 1
-        x = el0 // (ny * nz) + 1
-        y = (el0 % (ny * nz)) // nz + 1
-        z = (el0 % (ny * nz)) % nz + 1
+        x = (el0 % nx) + 1
+        y = ((el0 // nx) % ny) + 1
+        z = (el0 // (nx * ny)) + 1
         el_to_zyx[el] = (z, y, x)
     # Add z,y,x to all_elements
     all_elements_with_zyx = []

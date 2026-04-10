@@ -125,9 +125,9 @@ def write_losalamos_ori(output_dir, meshname, nodes, elements,
     for o1, o2, o3, grain, phase, el in all_elements:
 
         el0 = el - 1
-        x = el0 // (ny * nz) + 1
-        y = (el0 % (ny * nz)) // nz + 1
-        z = (el0 % (ny * nz)) % nz + 1
+        x = (el0 % nx) + 1
+        y = ((el0 // nx) % ny) + 1
+        z = (el0 // (nx * ny)) + 1
 
         all_elements_with_zyx.append((o1, o2, o3, x, y, z, grain, phase))
 
