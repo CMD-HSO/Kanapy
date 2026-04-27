@@ -1741,7 +1741,7 @@ class Microstructure(object):
         return file
     
     def write_HSO_files(self, nodes=None, file=None, path='./', voxel_dict=None, grain_dict=None,
-                        dual_phase=False, units=None, ialloy=None):
+                        dual_phase=False, units=None, ialloy=None, return_arrays=False):
         """
             Write the abaqus input deck files for usage at the HSO Group CMD
             This method generates an Abaqus input file for the current RVE.
@@ -1768,7 +1768,10 @@ class Microstructure(object):
                 Units for the model, 'mm' or 'um'. Default is `self.rve.units`.
             - ialloy : list or object, optional
                 Material definitions for each phase. Default is `self.rve.ialloy`.
-        
+            - return_arrays : bool, optional
+                If True, return the generated arrays instead of writing files. Default is False.
+
+
         Returns
         -------
             None, writes HSO abaqus output files to specified path.
@@ -1856,10 +1859,15 @@ class Microstructure(object):
             else:
                 file = self.name + ntag + '_geom.inp'
         path = os.path.normpath(path)
-
-        export_to_HSO(nodes, path,file, grain_dict, voxel_dict, self.mesh.grain_ori_dict, units=units,
+        if return_arrays:
+            nodes_inp, elements_inp, grain_orient= export_to_HSO(nodes, path,file, grain_dict, voxel_dict, self.mesh.grain_ori_dict, units=units,
                       gb_area=faces, dual_phase=dual_phase,
-                      ialloy=ialloy, grain_phase_dict=grpd)
+                      ialloy=ialloy, grain_phase_dict=grpd, return_arrays=True)
+            return nodes_inp, elements_inp, grain_orient
+        else:
+            export_to_HSO(nodes, path,file, grain_dict, voxel_dict, self.mesh.grain_ori_dict, units=units,
+                        gb_area=faces, dual_phase=dual_phase,
+                        ialloy=ialloy, grain_phase_dict=grpd, return_arrays=False)
 
     def write_abq_ori(self, ialloy=None, ori=None, file=None, path='./', nsdv=200):
         """
