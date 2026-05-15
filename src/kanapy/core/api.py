@@ -1568,7 +1568,9 @@ class Microstructure(object):
 
     def write_abq(self, nodes=None, file=None, path='./', voxel_dict=None, grain_dict=None,
                   dual_phase=False, thermal=False, units=None, ialloy=None, nsdv=200, crystal_plasticity=False,
-                  phase_props=None, boundary_conditions: Optional[Dict[str, Any]] = None):
+                  phase_props=None,
+                  *,
+                  boundary_conditions: Optional[Dict[str, Any]] = None):
         """
         Write the Abaqus input deck (.inp) for the generated RVE
 
@@ -1701,21 +1703,6 @@ class Microstructure(object):
             grpd = self.mesh.grain_phase_dict
         else:
             grpd = None
-        if boundary_conditions is None:
-            boundary_conditions = {
-                "apply_bc": False,
-                "periodic_bc": self.rve.periodic,
-                "type_bc": "displacement",
-                "components_bc": ['*', '*', '*', '*', '*', '*'],
-            }
-        elif isinstance(boundary_conditions, dict):
-                # check consistency of PBC with RVE-type
-                periodic = self.rve.periodic
-                periodicBC = boundary_conditions["periodic_bc"]
-                if not periodic and periodicBC:
-                    raise ValueError("Periodic boundary conditions cannot be applied to a non-periodic RVE.")
-        else:
-            raise TypeError('Boundary conditions must be a dictionary.')
         if file is None:
             if self.name == 'Microstructure':
                 file = nct + ntag + '_geom.inp'
@@ -1724,6 +1711,11 @@ class Microstructure(object):
         file_losalamos_fft = file
         path = os.path.normpath(path)
         file = os.path.join(path, file)
+        periodic = self.rve.periodic
+
+        periodicBC = boundary_conditions["periodic_bc"]
+        if not periodic and periodicBC:
+            raise ValueError("Periodic boundary conditions cannot be applied to a non-periodic RVE.")
 
         export2abaqus(nodes, file, grain_dict, voxel_dict,
                       units=units, gb_area=faces,
@@ -2652,7 +2644,7 @@ class Microstructure(object):
                     "Description": 'Node list per voxel',
                     "Type": 'int',
                     "Shape": (len(self.mesh.voxel_dict.keys()), 8),
-                    "Values": [val for val in self.mesh.voxel_dict.values()],
+                    "Values": [list(val) for val in self.mesh.voxel_dict.values()],
                 }
             }
 
@@ -2662,38 +2654,13 @@ class Microstructure(object):
         return
 
     def write_data(self,
-                  file: str | None = None,
-                  user_metadata: Optional[Dict[str, Any]] = None,
-                  boundary_condition: Optional[Dict[str, Any]] = None,
-                  phases: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None,
-                  interactive: bool = False,
-                  structured: bool = True,
-                  ialloy: int = 1,
-                  length_unit: str = 'µm'):
-        if file is None:
-            if self.name == 'Microstructure':
-                file = f'px_{self.Ngr}grains_voxels.json'
-            else:
-                file = self.name + '_.json'
-        data = self.generate_data(
-            user_metadata=user_metadata,
-            boundary_condition=boundary_condition,
-            phases=phases,
-            interactive=interactive,
-            structured=structured,
-            ialloy=ialloy,
-            length_unit=length_unit)
-        with open(file, 'w') as fp:
-            json.dump(data, fp)
-
-    def generate_data(self,
-                      user_metadata: Optional[Dict[str, Any]] = None,
-                      boundary_condition: Optional[Dict[str, Any]] = None,
-                      phases: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None,
-                      interactive: bool = True,
-                      structured: bool = True,
-                      ialloy: int = 1,
-                      length_unit: str = 'µm') -> dict:
+                         user_metadata: Optional[Dict[str, Any]] = None,
+                         boundary_condition: Optional[Dict[str, Any]] = None,
+                         phases: Optional[Union[Dict[str, Any], List[Dict[str, Any]]]] = None,
+                         interactive: bool = True,
+                         structured: bool = True,
+                         ialloy: int = 1,
+                         length_unit: str = 'µm') -> dict:
 
         """
         Generate a JSON-compatible data schema containing user, system, and job-specific elements

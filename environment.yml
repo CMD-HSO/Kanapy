@@ -9,7 +9,7 @@ dependencies:
   - matplotlib
   - jupyter
   - jupyterlab
-  - notebook
+  - nb_conda_kernels
   - pytest
   - pytest-mock
   - pytest-cov
@@ -23,4 +23,6 @@ dependencies:
   - scikit-image
   - networkx
   - jsonschema
+  - damask
+  - pyiron_workflow
 
