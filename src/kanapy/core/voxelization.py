@@ -36,7 +36,7 @@ def points_in_convexHull(Points, hull):
     return np.all((A @ np.transpose(Points)) <= np.tile(-b, (1, len(Points))), axis=0)
 
 
-def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None):
+def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None, phase_mask_handler=None):
     """
     Assign voxels to each ellipsoid based on spatial position and shared nodes
 
@@ -58,6 +58,9 @@ def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None):
         connectivity as values
     vf_target : float, optional
         Target volume fraction of particles to be assigned (default is 1.0)
+    phase_mask_handler : PhaseMaskHandler or None, optional
+        If provided, pre-filters the dictionary of available free voxels based on
+        whether their geometry centers intersect the allowed Phase (1) in the Mask.
     """
     print('    Assigning voxels to grains')
     if vf_target is None or vf_target > 1.0:
@@ -73,6 +76,9 @@ def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None):
     remaining_voxels = set(list(cooDict.keys()))
     assigned_voxels = set()
     vf_cur = 0.
+    
+    stall_count = 0
+    prev_assigned = -1
 
     # Initialize a tqdm progress bar to the Number of voxels in the domain
     pbar = tqdm(total=len(remaining_voxels))
@@ -80,6 +86,15 @@ def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None):
         ellipsoid.inside_voxels = []
 
     while vf_cur < vf_target:
+        if len(assigned_voxels) == prev_assigned:
+            stall_count += 1
+            if stall_count > 5:
+                logging.warning(f"Voxelization stalled at {len(assigned_voxels)}/{Nvox} voxels. Isolated clusters detected. Breaking early.")
+                break
+        else:
+            stall_count = 0
+        prev_assigned = len(assigned_voxels)
+
         # call the growth value for the ellipsoids
         scale += 0.1
         for ellipsoid in Ellipsoids:
@@ -110,6 +125,14 @@ def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None):
 
             # Extract the voxel ids inside the hull
             inside_ids = list(bbox_testids[results])
+
+            if phase_mask_handler is not None:
+                valid_ids = []
+                for vid in inside_ids:
+                    pt = cooDict[vid]
+                    if phase_mask_handler.is_valid_seed(pt[0], pt[1], pt[2], phase=ellipsoid.phasenum):
+                        valid_ids.append(vid)
+                inside_ids = valid_ids
 
             # Check if the newly found voxels share at least 4 nodes with
             # ellipsoid nodes
@@ -328,7 +351,7 @@ def reassign_shared_voxels(cooDict, Ellipsoids, voxel_dict):
     return
 
 
-def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None):
+def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_handler=None):
     """
     Perform voxelization of a microstructure defined by ellipsoids and mesh.
 
@@ -368,6 +391,12 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None):
         Number of phases in the RVE.
     prec_vf : float, optional
         Target volume fraction for precipitates/porosity. Defaults to `None` (fully filled RVE).
+    phase_mask_handler : PhaseMaskHandler or None, optional
+        If provided, directs the assignment logic to exclude regions bounded by mask=0
+        and aggregate them into the matrix phase.
+
+    Returns
+    -------
 
     Notes
     -----
@@ -399,7 +428,8 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None):
         - Modifies `mesh.grain_dict` in place
         - Assumes `Ellipsoids` and `mesh` are accessible in the enclosing scope
         """
-        assign_voxels_to_ellipsoid(mesh.vox_center_dict, Ellipsoids, mesh.voxel_dict, vf_target=prec_vf)
+        assign_voxels_to_ellipsoid(mesh.vox_center_dict, Ellipsoids, mesh.voxel_dict, 
+                                   vf_target=prec_vf, phase_mask_handler=phase_mask_handler)
         # Create element sets
         for ellipsoid in Ellipsoids:
             if ellipsoid.inside_voxels:
@@ -454,6 +484,8 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None):
             vox = []
             # search for voxel centers inside the polygon
             for iv, ctr in mesh.vox_center_dict.items():
+                if phase_mask_handler is not None and not phase_mask_handler.is_valid_seed(ctr[0], ctr[1], ctr[2], phase=pa.phasenum):
+                    continue
                 if pa.inner.find_simplex(ctr) >= 0:
                     if iv in assigned_vox:
                         # voxel has already been assigned to different grain.
@@ -499,7 +531,24 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None):
     ind = np.nonzero(gr_arr == 0)[0]
     if len(ind) > 0:
         # some voxels have not been assigned to grains, check is assignment is required
-        if prec_vf is None:
+        if prec_vf is None or prec_vf >= 1.0 or (phase_mask_handler is not None and not getattr(phase_mask_handler, 'single_phase_mode', False)):
+            print(f'Assigning {len(ind)} isolated/unassigned voxels to nearest grains to maintain density.')
+            for iv in ind:
+                voxel_id = iv + 1
+                voxel_coord = mesh.vox_center_dict[voxel_id]
+                # Find nearest ellipsoid bounding box center
+                dst = [np.linalg.norm(voxel_coord - e.get_pos()) for e in Ellipsoids]
+                closest_idx = np.argmin(dst)
+                closest_grain_id = Ellipsoids[closest_idx].id
+                
+                gr_arr[iv] = closest_grain_id
+                if closest_grain_id in mesh.grain_dict:
+                    mesh.grain_dict[closest_grain_id].append(voxel_id)
+                else:
+                    mesh.grain_dict[closest_grain_id] = [voxel_id]
+                Ellipsoids[closest_idx].inside_voxels.append(voxel_id)
+            ind = np.nonzero(gr_arr == 0)[0] # recount empty
+        elif prec_vf is None and phase_mask_handler is None:
             for iv in ind:
                 gr_arr[iv] = gr_arr[iv-1]  # assign voxel to neighbor grain
                 print(f'Warning: Assigned voxel {iv} to grain {gr_arr[iv-1]}.')
@@ -535,6 +584,15 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None):
         mesh.grain_dict[0] = ind + 1
         mesh.grain_phase_dict[0] = 1
         mesh.ngrains_phase[1] += 1
+    elif phase_mask_handler is not None and len(ind) > 0:
+        print(f'Phase mask active. Assigning {len(ind)} excluded voxels to background matrix (Phase 1, Grain 0).')
+        if 0 not in mesh.grain_dict.keys():
+            mesh.grain_dict[0] = ind + 1
+            mesh.grain_phase_dict[0] = 1
+            if len(mesh.ngrains_phase) == 1:
+                mesh.ngrains_phase = np.append(mesh.ngrains_phase, 1)
+            else:
+                mesh.ngrains_phase[1] += 1
     elif vf_cur < 1.0:
         logging.warning(f'WARNING: {len(ind)} voxels have not been assigned to grains.')
         """Try to assign empty voxels to neighbor grain"""
