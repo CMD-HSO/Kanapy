@@ -6,6 +6,7 @@ and provides methods to check if a given coordinate is within the allowed phase 
 
 @author: Rene Zandomeni, CMD-IDEeP, Univeristy of applied Sciences Offenburg
 """
+import os
 import numpy as np
 import scipy.ndimage as ndi
 import logging
@@ -20,9 +21,9 @@ class PhaseMaskHandler:
 
     Parameters
     ----------
-    filepath : str
-        Path to the .npy file containing the phase mask. The file should contain a 3D array
-        where each voxel value indicates the phase (e.g., 0 for matrix, 1 for particles).
+    mask_source : str or numpy.ndarray
+        Path to the .npy file containing the phase mask, or a 3D numpy array in memory.
+        The array should contain phase IDs (e.g., 0 for matrix, 1 for particles).
     domain_shape : tuple of int
         The expected shape of the simulation domain (nx, ny, nz) in voxels. The loaded mask will be
         resampled if its shape does not match this domain shape.
@@ -43,8 +44,8 @@ class PhaseMaskHandler:
         The loaded and possibly resampled phase mask as a 3D numpy array.
     phase_masks : dict
         A dictionary mapping phase integers to boolean masks indicating allowed seeding regions for each phase.
-    filepath : str
-        The path to the .npy file from which the mask was loaded.
+    mask_source : str or numpy.ndarray
+        The source of the phase mask (file path or in-memory array).
     domain_shape : tuple of int
         The shape of the simulation domain in voxels.
     voxel_size : tuple of float
@@ -67,13 +68,13 @@ class PhaseMaskHandler:
     - The `is_valid_seed` method checks if a given coordinate falls within the allowed phase for seeding, taking into account the specified phase and any boundary softness.
     - The class can be extended to support more than two phases by using different integer values in the mask and managing them in the `phase_masks` dictionary.
     """
-    def __init__(self, filepath, domain_shape, voxel_size, origin=(0.0, 0.0, 0.0), boundary_softness=0):
-        self.filepath = filepath
+    def __init__(self, mask_source, domain_shape, voxel_size, origin=(0.0, 0.0, 0.0), boundary_softness=0):
+        self.mask_source = mask_source
         self.domain_shape = tuple(domain_shape)
         self.voxel_size = voxel_size
         self.origin = origin
         self.boundary_softness = boundary_softness
-        self.mask = self.load_and_verify_mask(filepath, domain_shape)
+        self.mask = self.load_and_verify_mask(mask_source, domain_shape)
         self.single_phase_mode = False
         self.phase_masks = {}
         if self.mask is not None:
@@ -91,15 +92,20 @@ class PhaseMaskHandler:
             else:
                 self.phase_masks[p] = base_mask
         
-    def load_and_verify_mask(self, filepath, domain_shape):
-        """Loads the .npy mask array and verifies its dimensions against the domain setup."""
-        if filepath is None:
+    def load_and_verify_mask(self, mask_source, domain_shape):
+        """Loads the mask array and verifies its dimensions against the domain setup."""
+        if mask_source is None:
             return None
-            
-        try:
-            mask = np.load(filepath)
-        except Exception as e:
-            raise FileNotFoundError(f"Failed to load phase mask from {filepath}: {e}")
+
+        if isinstance(mask_source, np.ndarray):
+            mask = mask_source
+        elif isinstance(mask_source, (str, os.PathLike)):
+            try:
+                mask = np.load(os.fspath(mask_source))
+            except Exception as e:
+                raise FileNotFoundError(f"Failed to load phase mask from {mask_source}: {e}")
+        else:
+            raise TypeError('mask_source must be a .npy filepath or a numpy array.')
             
         if mask.shape != self.domain_shape:
             logging.info(f"Phase mask shape {mask.shape} differs from domain shape {self.domain_shape}. Resampling mask...")
