@@ -10,9 +10,34 @@ last updated: none
 import logging
 import os
 import numpy as np
+from collections import defaultdict
+import math
 
-import os
-import numpy as np
+def get_neighbors_with_distance(el, nx, ny, nz):
+    el0 = el - 1
+    x = el0 % nx
+    y = (el0 // nx) % ny
+    z = el0 // (nx * ny)
+
+    neighbors = []
+
+    for dx in [-1, 0, 1]:
+        for dy in [-1, 0, 1]:
+            for dz in [-1, 0, 1]:
+                if dx == dy == dz == 0:
+                    continue
+
+                xn, yn, zn = x+dx, y+dy, z+dz
+
+                if 0 <= xn < nx and 0 <= yn < ny and 0 <= zn < nz:
+                    n_el = zn * nx * ny + yn * nx + xn + 1
+
+                    # euklidische Distanz
+                    dist = math.sqrt(dx*dx + dy*dy + dz*dz)
+
+                    neighbors.append((n_el, dist))
+
+    return neighbors
 
 def element_center(nodes, element_nodes):
     coords = np.array([nodes[nid] for nid in element_nodes])
@@ -63,11 +88,6 @@ def write_nodes_elements(output_dir, meshname, nodes, elements, return_arrays=Fa
             for k, v in elements.items():
                 f.write('{0}, {1}, {2}, {3}, {4}, {5}, {6}, {7}, {8}\n'.format(
                     k, v[0], v[1], v[2], v[3], v[4], v[5], v[6], v[7]))
-
-import os
-import numpy as np
-import logging
-
 
 def write_losalamos_ori(output_dir, meshname, nodes, elements,
                         grain_elements, grain_orient,
@@ -129,6 +149,55 @@ def write_losalamos_ori(output_dir, meshname, nodes, elements,
     ny = len(np.unique(nodes[:, 1])) - 1
     nz = len(np.unique(nodes[:, 2])) - 1
 
+    # detect missing assigned voxels
+    # Mapping: Element -> Daten
+    el_to_data = {tup[5]: tup for tup in all_elements}
+
+    n_voxels_expected = nx * ny * nz
+    missing_elements = set(range(1, n_voxels_expected + 1)) - set(el_to_data.keys())
+
+    if missing_elements:
+        logging.warning(f"{len(missing_elements)} fehlende Voxel – fülle mit gewichteter Nachbarschaft")
+
+    while missing_elements:
+        progress = False
+
+        for el in list(missing_elements):
+
+            neighbors = get_neighbors_with_distance(el, nx, ny, nz)
+
+            grain_weights = defaultdict(float)
+            grain_to_data = {}
+
+            for n_el, dist in neighbors:
+                if n_el in el_to_data:
+
+                    o1, o2, o3, grain, phase, _ = el_to_data[n_el]
+
+                    # Gewicht = 1 / Distanz
+                    weight = 1.0 / dist
+
+                    grain_weights[grain] += weight
+                    grain_to_data[grain] = (o1, o2, o3, grain, phase)
+
+            if not grain_weights:
+                continue
+
+            # bestes Korn = größtes Gewicht
+            best_grain = max(grain_weights, key=grain_weights.get)
+
+            o1, o2, o3, grain, phase = grain_to_data[best_grain]
+
+            new_entry = (o1, o2, o3, grain, phase, el)
+
+            all_elements.append(new_entry)
+            el_to_data[el] = new_entry
+
+            missing_elements.remove(el)
+            progress = True
+
+        if not progress:
+            raise RuntimeError("Fehlende Voxel konnten nicht gefüllt werden!")
     # compute z,y,x directly (no lookup dictionary)
     all_elements_with_zyx = []
 
@@ -237,8 +306,8 @@ def export_to_HSO(nodes_dict, output_dir, filename, grain_dict, voxel_dict,grain
     grain_elements, grain_orient, grain_phase_elements, mapping = renumber_grain_ids(grain_elements, grain_orient, grain_phase_elements)
     if return_arrays:
         print("Exporting HSO data as arrays instead of files...")
-        nodes, elements = write_nodes_elements(output_dir, meshname, nodes, elements, return_array=True)
-        grain_orient = write_losalamos_ori(output_dir, meshname, nodes_dict, elements, grain_elements, grain_orient, grain_phase_elements,ialloy, return_array=True)
+        nodes, elements = write_nodes_elements(output_dir, meshname, nodes, elements, return_arrays=True)
+        grain_orient = write_losalamos_ori(output_dir, meshname, nodes_dict, elements, grain_elements, grain_orient, grain_phase_elements,ialloy, return_arrays=True)
         return nodes, elements, grain_orient
     write_nodes_elements(output_dir, meshname, nodes, elements, return_arrays=False)
     write_losalamos_ori(output_dir, meshname, nodes_dict, elements, grain_elements, grain_orient, grain_phase_elements,ialloy, return_arrays=False)
