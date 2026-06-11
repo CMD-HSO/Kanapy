@@ -88,7 +88,7 @@ def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None, 
     while vf_cur < vf_target:
         if len(assigned_voxels) == prev_assigned:
             stall_count += 1
-            if stall_count > 5:
+            if stall_count > 10:
                 logging.warning(f"Voxelization stalled at {len(assigned_voxels)}/{Nvox} voxels. Isolated clusters detected. Breaking early.")
                 break
         else:
@@ -536,17 +536,41 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
             for iv in ind:
                 voxel_id = iv + 1
                 voxel_coord = mesh.vox_center_dict[voxel_id]
-                # Find nearest ellipsoid bounding box center
-                dst = [np.linalg.norm(voxel_coord - e.get_pos()) for e in Ellipsoids]
+                # 1. Filtere alle Ellipsoide heraus, die an dieser Stelle überhaupt wachsen dürfen!
+                # Ein Austenit-Korn darf kein Voxel schlucken, das tief im Ferrit-Gebiet liegt.
+                valid_ells = []
+                for e in Ellipsoids:
+                    if phase_mask_handler is None or phase_mask_handler.is_valid_seed(voxel_coord[0], voxel_coord[1], voxel_coord[2], phase=e.phasenum):
+                        valid_ells.append(e)
+                if len(valid_ells) == 0:
+                    continue # Voxel bleibt 0!
+                # Find nearest ellipsoid bounding box center with euklidian distzance and assign voxel to it
+                # dst = [np.linalg.norm(voxel_coord - e.get_pos()) for e in Ellipsoids]
+                # closest_idx = np.argmin(dst)
+                # neuer test mit Mahalanobis distance for ellipsoids with different aspect ratios
+                # d = sqrt((xlokasl/a)^2 + (ylokal/b)^2 + (zlokal/c)^2) where lokal is the vector from voxel to ellipsoid center in local ellipsoid coordinates and a,b,c are the half axes of the ellipsoid
+                dst = []
+                for e in valid_ells:
+                    # global vector to ellipsoid center
+                    diff_global = voxel_coord - e.get_pos()
+                    # bring to local ellipsoid coordinates rotation matrix is orthogonal so inverse is transpose
+                    diff_local = diff_global.dot(e.rotation_matrix.T)
+                    # normalize coordinates to current half axes
+                    diff_norm = diff_local / np.array([e.a, e.b, e.c])
+                    # length of this vector is the Mahalanobis distance to the ellipsoid surface
+                    dist_metric = np.linalg.norm(diff_norm)
+                    dst.append(dist_metric)
                 closest_idx = np.argmin(dst)
-                closest_grain_id = Ellipsoids[closest_idx].id
+
+                closest_grain = valid_ells[closest_idx]
+                closest_grain_id = closest_grain.id
                 
                 gr_arr[iv] = closest_grain_id
                 if closest_grain_id in mesh.grain_dict:
                     mesh.grain_dict[closest_grain_id].append(voxel_id)
                 else:
                     mesh.grain_dict[closest_grain_id] = [voxel_id]
-                Ellipsoids[closest_idx].inside_voxels.append(voxel_id)
+                closest_grain.inside_voxels.append(voxel_id)
             ind = np.nonzero(gr_arr == 0)[0] # recount empty
         elif prec_vf is None and phase_mask_handler is None:
             for iv in ind:
