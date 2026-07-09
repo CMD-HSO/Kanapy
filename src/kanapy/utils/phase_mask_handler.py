@@ -10,6 +10,7 @@ import os
 import numpy as np
 import scipy.ndimage as ndi
 import logging
+import hashlib
 
 class PhaseMaskHandler:
     """
@@ -29,6 +30,8 @@ class PhaseMaskHandler:
         resampled if its shape does not match this domain shape.
     voxel_size : tuple of float
         The physical size of each voxel in the x, y, and z directions (vx, vy, vz).
+    grain_descriptor : dict or None, optional
+        A descriptor for the statistical grain properties obtained from EBSD/KNPY.
     origin : tuple of float, optional
         The physical coordinates of the origin of the simulation domain (ox, oy, oz).
         Default is (0.0, 0.0, 0.0).
@@ -50,6 +53,8 @@ class PhaseMaskHandler:
         The shape of the simulation domain in voxels.
     voxel_size : tuple of float
         The physical size of each voxel in the x, y, and z directions.
+    grain_descriptor : dict or None
+        Descriptor for the statistical grain properties obtained from EBSD/KNPY.
     origin : tuple of float
         The physical coordinates of the origin of the simulation domain.
     boundary_softness : int
@@ -68,15 +73,20 @@ class PhaseMaskHandler:
     - The `is_valid_seed` method checks if a given coordinate falls within the allowed phase for seeding, taking into account the specified phase and any boundary softness.
     - The class can be extended to support more than two phases by using different integer values in the mask and managing them in the `phase_masks` dictionary.
     """
-    def __init__(self, mask_source, domain_shape, voxel_size, origin=(0.0, 0.0, 0.0), boundary_softness=0):
+    def __init__(self, mask_source, domain_shape, voxel_size, grain_descriptor=None, origin=(0.0, 0.0, 0.0), boundary_softness=0):
         self.mask_source = mask_source
         self.domain_shape = tuple(domain_shape)
         self.voxel_size = voxel_size
+        self.grain_descriptor = grain_descriptor
         self.origin = origin
         self.boundary_softness = boundary_softness
         self.mask = self.load_and_verify_mask(mask_source, domain_shape)
         self.single_phase_mode = False
         self.phase_masks = {}
+        self._nearest_allowed_indices = {}
+        self._nearest_allowed_distances = {}
+        self._signed_distance_fields = {}
+        self._signed_distance_gradients = {}
         if self.mask is not None:
             self._prepare_phase_masks()
             
@@ -91,6 +101,58 @@ class PhaseMaskHandler:
                 self.phase_masks[p] = ndi.binary_dilation(base_mask, iterations=self.boundary_softness)
             else:
                 self.phase_masks[p] = base_mask
+
+    def _resolve_phase(self, phase):
+        if getattr(self, 'single_phase_mode', False):
+            return 1 if phase == 0 else 0
+        return phase if phase is not None else 1
+
+    def _get_nearest_allowed_indices(self, phase):
+        if phase in self._nearest_allowed_indices:
+            return self._nearest_allowed_indices[phase]
+        mask = self.phase_masks.get(phase)
+        if mask is None:
+            return None
+        distances, indices = ndi.distance_transform_edt(~mask, return_indices=True)
+        self._nearest_allowed_indices[phase] = indices
+        self._nearest_allowed_distances[phase] = distances
+        return indices
+
+    def _get_signed_distance_field(self, phase):
+        if phase in self._signed_distance_fields:
+            return self._signed_distance_fields[phase]
+        mask = self.phase_masks.get(phase)
+        if mask is None:
+            return None
+        dist_in = ndi.distance_transform_edt(mask, sampling=self.voxel_size)
+        dist_out = ndi.distance_transform_edt(~mask, sampling=self.voxel_size)
+        signed = dist_in - dist_out
+        self._signed_distance_fields[phase] = signed
+        return signed
+
+    def _get_signed_distance_gradient(self, phase):
+        if phase in self._signed_distance_gradients:
+            return self._signed_distance_gradients[phase]
+        sdf = self._get_signed_distance_field(phase)
+        if sdf is None:
+            return None
+        grads = np.gradient(sdf, *self.voxel_size, edge_order=1)
+        self._signed_distance_gradients[phase] = grads
+        return grads
+
+    def _seed_to_int(self, seed):
+        if seed is None:
+            return 0
+        if isinstance(seed, (int, np.integer)):
+            return int(seed)
+        digest = hashlib.sha256(str(seed).encode('utf-8')).hexdigest()
+        return int(digest[:8], 16)
+
+    def _deterministic_subvoxel_offset(self, seed, scale=0.4):
+        seed_int = self._seed_to_int(seed)
+        rng = np.random.RandomState(seed_int & 0xFFFFFFFF)
+        offsets = (rng.rand(3) * 2.0 - 1.0) * float(scale)
+        return offsets * np.array(self.voxel_size, dtype=float)
         
     def load_and_verify_mask(self, mask_source, domain_shape):
         """Loads the mask array and verifies its dimensions against the domain setup."""
@@ -118,9 +180,11 @@ class PhaseMaskHandler:
             
         unique_vals = np.unique(mask)
         if not np.all(np.isin(unique_vals, [0, 1])):
-            logging.warning(f"Phase mask contains values other than 0 and 1: {unique_vals}. Treating non-zeros as 1.")
-            mask = (mask > 0).astype(np.int8)
-            
+            logging.warning(f"Phase mask contains values other than 0 and 1: {unique_vals}. Renumbering phases starting at 0")
+            # Renumber phases to start at 0 e.g. given mask contains alues 3 and 6 correct to 0 = 3 and 1 = 6
+            unique_vals = np.sort(unique_vals)
+            for i, val in enumerate(unique_vals):
+                mask[mask == val] = i
         return mask
 
     def coord_to_voxel_index(self, x, y, z):
@@ -138,6 +202,24 @@ class PhaseMaskHandler:
         k = max(0, min(k, self.domain_shape[2] - 1))
         
         return (i, j, k)
+
+    def coord_to_voxel_index_strict(self, x, y, z):
+        """Converts coordinates to voxel indices and reports if they are in bounds."""
+        i = int(np.floor((x - self.origin[0]) / self.voxel_size[0]))
+        j = int(np.floor((y - self.origin[1]) / self.voxel_size[1]))
+        k = int(np.floor((z - self.origin[2]) / self.voxel_size[2]))
+        in_bounds = (0 <= i < self.domain_shape[0] and
+                     0 <= j < self.domain_shape[1] and
+                     0 <= k < self.domain_shape[2])
+        return (i, j, k), in_bounds
+
+    def voxel_index_to_coord_center(self, idx):
+        """Converts a voxel index to the physical coordinate of its center."""
+        i, j, k = idx
+        x = self.origin[0] + (i + 0.5) * self.voxel_size[0]
+        y = self.origin[1] + (j + 0.5) * self.voxel_size[1]
+        z = self.origin[2] + (k + 0.5) * self.voxel_size[2]
+        return (x, y, z)
         
     def is_valid_seed(self, x, y, z, phase=None):
         """Checks if a continuous coordinate falls within the permitted phase."""
@@ -145,15 +227,163 @@ class PhaseMaskHandler:
             return True
             
         idx = self.coord_to_voxel_index(x, y, z)
-        
-        if getattr(self, 'single_phase_mode', False):
-            # In single phase mode, phase 0 targets mask_val 1, else targets mask_val 0
-            query_phase = 1 if phase == 0 else 0
-        else:
-            query_phase = phase if phase is not None else 1
-            
+
+        query_phase = self._resolve_phase(phase)
         if query_phase in self.phase_masks:
             return self.phase_masks[query_phase][idx]
             
         # Fallback if phase integer is unknown
         return False
+
+    def are_points_inside(self, points, phase=None):
+        """Checks if all points fall within the permitted phase and domain bounds."""
+        if self.mask is None:
+            return True
+
+        query_phase = self._resolve_phase(phase)
+        mask = self.phase_masks.get(query_phase)
+        if mask is None:
+            return False
+
+        pts = np.asarray(points, dtype=float)
+        if pts.size == 0:
+            return True
+
+        idx = np.floor((pts - np.array(self.origin)) / np.array(self.voxel_size)).astype(int)
+        in_bounds = (
+            (idx[:, 0] >= 0) & (idx[:, 0] < self.domain_shape[0]) &
+            (idx[:, 1] >= 0) & (idx[:, 1] < self.domain_shape[1]) &
+            (idx[:, 2] >= 0) & (idx[:, 2] < self.domain_shape[2])
+        )
+        if not np.all(in_bounds):
+            return False
+
+        return bool(mask[idx[:, 0], idx[:, 1], idx[:, 2]].all())
+
+    def signed_distance_at(self, x, y, z, phase=None, strict=True):
+        """Returns signed distance to the phase boundary at a coordinate."""
+        if self.mask is None:
+            return None
+
+        query_phase = self._resolve_phase(phase)
+        sdf = self._get_signed_distance_field(query_phase)
+        if sdf is None:
+            return None
+
+        idx, in_bounds = self.coord_to_voxel_index_strict(x, y, z)
+        if not in_bounds:
+            if strict:
+                return -np.inf
+            idx = self.coord_to_voxel_index(x, y, z)
+
+        return float(sdf[idx])
+
+    def ray_march_distance(self, x, y, z, direction, phase=None,
+                           max_distance=None, step_size=None, max_steps=256):
+        """Ray-march along a direction until leaving the permitted phase."""
+        if self.mask is None:
+            return max_distance if max_distance is not None else 0.0
+
+        query_phase = self._resolve_phase(phase)
+        if query_phase not in self.phase_masks:
+            return 0.0
+
+        direction = np.asarray(direction, dtype=float)
+        norm = np.linalg.norm(direction)
+        if norm == 0.0:
+            return 0.0
+        direction /= norm
+
+        if step_size is None:
+            step_size = float(np.min(self.voxel_size))
+        if max_distance is None:
+            max_distance = float(np.max(self.domain_shape) * np.max(self.voxel_size))
+        if max_distance <= 0.0:
+            return 0.0
+
+        max_steps = int(max_steps) if max_steps is not None else int(np.ceil(max_distance / step_size))
+        dist = 0.0
+        steps = 0
+        while dist < max_distance and steps < max_steps:
+            sx = x + direction[0] * dist
+            sy = y + direction[1] * dist
+            sz = z + direction[2] * dist
+            if self.signed_distance_at(sx, sy, sz, phase=query_phase, strict=True) <= 0.0:
+                return max(dist - step_size, 0.0)
+            dist += step_size
+            steps += 1
+
+        return max_distance
+
+    def project_to_valid_point(self, x, y, z, phase=None, seed=None, max_iters=8, step_size=None):
+        """Projects a coordinate inside the mask using SDF gradient push."""
+        if self.mask is None:
+            return (x, y, z), True
+
+        query_phase = self._resolve_phase(phase)
+        if query_phase not in self.phase_masks:
+            return (x, y, z), False
+
+        idx = self.coord_to_voxel_index(x, y, z)
+        if self.phase_masks[query_phase][idx]:
+            return (x, y, z), True
+
+        sdf = self._get_signed_distance_field(query_phase)
+        grads = self._get_signed_distance_gradient(query_phase)
+        if sdf is None or grads is None:
+            return self._project_to_center_with_offset(x, y, z, query_phase, seed)
+
+        if step_size is None:
+            step_size = 0.5 * float(np.min(self.voxel_size))
+        if step_size <= 0.0:
+            step_size = 1.0
+
+        pos = np.array([x, y, z], dtype=float)
+        for _ in range(int(max_iters)):
+            idx, in_bounds = self.coord_to_voxel_index_strict(pos[0], pos[1], pos[2])
+            if not in_bounds:
+                break
+            sdf_val = float(sdf[idx])
+            if sdf_val > 0.0:
+                return (pos[0], pos[1], pos[2]), False
+            grad = np.array([grads[0][idx], grads[1][idx], grads[2][idx]], dtype=float)
+            if not np.all(np.isfinite(grad)):
+                break
+            norm = np.linalg.norm(grad)
+            if norm < 1e-12:
+                break
+            direction = grad / norm
+            step = max(step_size, -sdf_val + step_size)
+            pos = pos + direction * step
+
+        return self._project_to_center_with_offset(x, y, z, query_phase, seed)
+
+    def project_to_valid_center(self, x, y, z, phase=None):
+        """Projects a coordinate to the nearest allowed voxel center if outside the mask."""
+        if self.mask is None:
+            return (x, y, z), True
+
+        query_phase = self._resolve_phase(phase)
+        if query_phase not in self.phase_masks:
+            return (x, y, z), False
+
+        idx = self.coord_to_voxel_index(x, y, z)
+        if self.phase_masks[query_phase][idx]:
+            return (x, y, z), True
+
+        indices = self._get_nearest_allowed_indices(query_phase)
+        if indices is None:
+            return (x, y, z), False
+
+        i = int(indices[0][idx])
+        j = int(indices[1][idx])
+        k = int(indices[2][idx])
+        return self.voxel_index_to_coord_center((i, j, k)), False
+
+    def _project_to_center_with_offset(self, x, y, z, phase, seed):
+        center, inside = self.project_to_valid_center(x, y, z, phase=phase)
+        offset = self._deterministic_subvoxel_offset(seed)
+        px = center[0] + offset[0]
+        py = center[1] + offset[1]
+        pz = center[2] + offset[2]
+        return (px, py, pz), inside
