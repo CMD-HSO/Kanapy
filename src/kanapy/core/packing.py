@@ -7,7 +7,7 @@ from .entities import Ellipsoid, Cuboid, Octree
 from .collisions import collision_routine
 
 
-def particle_generator(particle_data, sim_box, poly):
+def particle_generator(particle_data, sim_box, poly, phase_mask_handler=None):
     """
     Initialize a list of ellipsoids by assigning random positions, orientations,
     and sizes within the given simulation box.
@@ -23,6 +23,9 @@ def particle_generator(particle_data, sim_box, poly):
     poly : ndarray of shape (N, 3), optional
         Points defining a primitive polygon inside the ellipsoid. Used for
         geometry construction.
+    phase_mask_handler : PhaseMaskHandler or None, optional
+        Mask handler used for rejection sampling. Validates randomly generated 
+        spatial coordinates against an external 3D phase mask.
 
     Returns
     -------
@@ -33,7 +36,8 @@ def particle_generator(particle_data, sim_box, poly):
     -----
     The function introduces a scaling factor (0.5) to reduce overlap among
     generated ellipsoids. Ellipsoids are assigned random colors and positions
-    within the simulation box.
+    within the simulation box. Valid masks (mask==1) restrict the random 
+    placement of particles (Seeds) and enforce resampling if blocked.
     """
     Ellipsoids = []
     id_ctr = 0
@@ -52,9 +56,35 @@ def particle_generator(particle_data, sim_box, poly):
                 c = sf * particle['Minor_diameter2'][n]  # Semi-minor length 2
 
             # Random placement for ellipsoids
-            x = random.uniform(a, sim_box.w - a)
-            y = random.uniform(b, sim_box.h - b)
-            z = random.uniform(c, sim_box.d - c)
+            max_attempts = 100000
+            attempt = 0
+            min_value = min([a, b, c]) # minimum distance from the mask surface to ensure the ellipsoid fits
+            while True:
+                x = random.uniform(a, sim_box.w - a)
+                y = random.uniform(b, sim_box.h - b)
+                z = random.uniform(c, sim_box.d - c)
+                
+                # if phase_mask_handler is None or phase_mask_handler.is_valid_seed(x, y, z, phase=particle['Phase']):
+                #     break
+                if phase_mask_handler is None:
+                    break # Ohne Maske nicht weiter testen, da ja sowieso alles gültig ist
+                elif phase_mask_handler is not None:
+                    dist = phase_mask_handler.signed_distance_at(x, y, z, phase=particle['Phase'], strict=True)
+                    if dist is not None and dist >= min_value:
+                        break # Perfekter Startpunkt gefunden!
+                attempt += 1
+                counter = 0 # counter for reducing min_value if no valid position is found after max_attempts
+                if attempt > max_attempts:
+                    print(f"Could not find a valid phase mask position for particle generation after {max_attempts} attempts.")
+                    print(f"Last attempted position: x={x}, y={y}, z={z}, phase={particle['Phase']}.")
+                    print(f"Minimum required distance from mask surface: {min_value}.")
+                    print(f"Reducing min_value to {min_value * 0.5} and retrying. Current distance from mask surface: {dist}.")
+                    min_value *= 0.5
+                    attempts = 0
+                    counter += 1
+                    if counter > 5:
+                        print("Could not find a valid position after multiple attempts. Exiting.")
+                        raise RuntimeError("Could not find a valid phase mask position for particle generation.")
 
             if particle['Type'] == 'Free':
                 # For free particle definition, quaternion for rotation is given
@@ -94,7 +124,8 @@ def particle_generator(particle_data, sim_box, poly):
 
 def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
                   k_rep=0.0, k_att=0.0, fill_factor=None,
-                  dump=False, verbose=False):
+                  dump=False, verbose=False, phase_mask_handler=None,
+                  mask_enforcement_mode='legacy', mask_enforcement_options=None):
     """
     Perform recursive particle growth and collision detection within the
     simulation box. Initializes an :class:`entities.Octree` instance and
@@ -121,6 +152,16 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         If True, dump files for particles are written at intervals (default: False).
     verbose : bool, optional
         If True, print detailed information at iteration steps (default: False).
+    phase_mask_handler : PhaseMaskHandler or None, optional
+        Mask handler used for optional mask-aware enforcement during growth.
+    mask_enforcement_mode : str, optional
+        Enforcement mode. Supported: 'legacy' (no growth constraint),
+        'center-only' (project centers back into the allowed mask),
+        'full-ellipsoid' (hybrid SDF + surface checks), and
+        'axis-wise' (ray-marched axis limits),
+        'axis-wise-inhibited' (ray-marched axis limits with early exit if center is outside mask).
+    mask_enforcement_options : dict or None, optional
+        Optional settings for mask enforcement modes.
 
     Returns
     -------
@@ -135,6 +176,160 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
     to write `.dump` files. Periodic images are written by default but can be
     disabled inside that function.
     """
+
+    mask_enforcement_mode = mask_enforcement_mode.lower()
+    if phase_mask_handler is None:
+        mask_enforcement_mode = 'legacy'
+    valid_modes = {'legacy', 'center-only', 'full-ellipsoid', 'axis-wise', 'axis-wise-inhibited'}
+    if mask_enforcement_mode not in valid_modes:
+        raise ValueError(f'Unknown mask_enforcement_mode: {mask_enforcement_mode}. Supported: {sorted(valid_modes)}')
+    options = mask_enforcement_options or {}
+    surface_nang = int(options.get('surface_nang', 8))
+    sdf_margin = float(options.get('sdf_margin', 0.0))
+    ray_step = options.get('ray_step', None)
+    ray_max_steps = int(options.get('ray_max_steps', 256))
+    inhibition_factor = float(options.get('inhibit_factor', 0.9))
+    recovery_factor = float(options.get('recovery_factor', 1.05))
+
+    def apply_center_projection(ell):
+        (px, py, pz), inside = phase_mask_handler.project_to_valid_point(
+            ell.x, ell.y, ell.z, phase=ell.phasenum, seed=ell.id)
+        if not inside:
+            ell.x = px
+            ell.y = py
+            ell.z = pz
+            ell.xold = px
+            ell.yold = py
+            ell.zold = pz
+            ell.speedx = 0.0
+            ell.speedy = 0.0
+            ell.speedz = 0.0
+            ell.set_cub()
+        return inside
+
+    def enforce_full_ellipsoid_2(ell):
+        center_dist = phase_mask_handler.signed_distance_at(
+            ell.x, ell.y, ell.z, phase=ell.phasenum, strict=True)
+        if center_dist is None:
+            return
+        if center_dist <= 0.0:
+            apply_center_projection(ell)
+            center_dist = phase_mask_handler.signed_distance_at(
+                ell.x, ell.y, ell.z, phase=ell.phasenum, strict=True)
+
+        max_axis = max(ell.a, ell.b, ell.c)
+        if center_dist is not None and center_dist >= (max_axis + sdf_margin):
+            return
+
+        surf_pts = ell.surfacePointsGen(nang=surface_nang) + ell.get_pos()
+        if phase_mask_handler.are_points_inside(surf_pts, phase=ell.phasenum):
+            return
+
+        apply_center_projection(ell)
+        center_dist = phase_mask_handler.signed_distance_at(
+            ell.x, ell.y, ell.z, phase=ell.phasenum, strict=True)
+        if center_dist is None or center_dist <= 0.0:
+            return
+        max_axis = max(ell.a, ell.b, ell.c)
+        if max_axis > center_dist:
+            scale = center_dist / max_axis
+            ell.a *= scale
+            ell.b *= scale
+            ell.c *= scale
+            ell.set_cub()
+
+    def enforce_full_ellipsoid(ell):
+        # 1. Prüfe, wie nah das Zentrum an der Wand ist
+        center_dist = phase_mask_handler.signed_distance_at(
+            ell.x, ell.y, ell.z, phase=ell.phasenum, strict=True)
+            
+        if center_dist is None or center_dist <= 0.0:
+            # Notfall: Korn ist komplett draußen. Nur jetzt projizieren.
+            apply_center_projection(ell)
+            return
+
+        # 2. Skaliere das Korn, falls es durch Wachstum zu groß für den Abstand zur Wand wurde
+        max_axis = max(ell.a, ell.b, ell.c)
+        if max_axis > center_dist:
+            # Korn berührt die Wand! 
+            # -> Größe exakt auf den Abstand zur Wand kappen
+            scale = (center_dist * 0.99) / max_axis # 0.99 als kleiner Sicherheitspuffer
+            ell.a *= scale
+            ell.b *= scale
+            ell.c *= scale
+            ell.set_cub()
+            
+            # -> WICHTIG: Stoppe die Bewegung in Richtung der Wand!
+            # Wir "frieren" das Korn stark ein, damit die Abstoßung der anderen es 
+            # nicht ins Ping-Pong zwingt.
+            ell.speedx *= 0.05
+            ell.speedy *= 0.05
+            ell.speedz *= 0.05
+
+    def enforce_axis_wise(ell):
+        apply_center_projection(ell)
+        step_size = ray_step
+        if step_size is None:
+            step_size = float(np.min(phase_mask_handler.voxel_size))
+
+        axes = ell.rotation_matrix
+        center = ell.get_pos()
+        lengths = [ell.a, ell.b, ell.c]
+        for idx, axis_len in enumerate(lengths):
+            direction = axes[idx]
+            max_pos = phase_mask_handler.ray_march_distance(
+                center[0], center[1], center[2], direction, phase=ell.phasenum,
+                max_distance=axis_len, step_size=step_size, max_steps=ray_max_steps)
+            max_neg = phase_mask_handler.ray_march_distance(
+                center[0], center[1], center[2], -direction, phase=ell.phasenum,
+                max_distance=axis_len, step_size=step_size, max_steps=ray_max_steps)
+            lengths[idx] = min(axis_len, max_pos, max_neg)
+
+        if (lengths[0], lengths[1], lengths[2]) != (ell.a, ell.b, ell.c):
+            ell.a, ell.b, ell.c = lengths
+            ell.set_cub()
+    def enforce_axis_wise_inhibited(ell, sc_fac):
+        """
+        Anisotropic growth with constraint axis-wise based on ray-marched limits, with early exit if center is outside mask
+
+        """
+        apply_center_projection(ell)
+        
+        step_size = ray_step
+        if step_size is None:
+            step_size = float(np.min(phase_mask_handler.voxel_size))
+
+        center = ell.get_pos()
+        axes = ell.rotation_matrix
+        
+        # Berechne potenziell neue Längen basierend auf globalem Wachstum und individueller Rate
+        potential_lengths = np.array([ell.oria, ell.orib, ell.oric]) * sc_fac
+        inhibited_lengths = potential_lengths * ell.growth_rates
+        
+        final_lengths = np.copy(inhibited_lengths)
+
+        for i in range(3):
+            direction = axes[i]
+            
+            # Prüfe, ob die positive Richtung die Maske verletzen würde
+            if not phase_mask_handler.is_valid_seed(*(center + direction * inhibited_lengths[i]), phase=ell.phasenum):
+                max_dist_pos = phase_mask_handler.ray_march_distance(*center, direction, phase=ell.phasenum, max_distance=inhibited_lengths[i], step_size=step_size)
+                final_lengths[i] = min(final_lengths[i], max_dist_pos)
+                ell.growth_rates[i] *= inhibition_factor # Wachstum hemmen
+            else:
+                # Wachstum langsam wieder erlauben, wenn kein Kontakt besteht
+                ell.growth_rates[i] = min(1.0, ell.growth_rates[i] * recovery_factor)
+
+            # Prüfe, ob die negative Richtung die Maske verletzen würde
+            if not phase_mask_handler.is_valid_seed(*(center - direction * inhibited_lengths[i]), phase=ell.phasenum):
+                max_dist_neg = phase_mask_handler.ray_march_distance(*center, -direction, phase=ell.phasenum, max_distance=inhibited_lengths[i], step_size=step_size)
+                final_lengths[i] = min(final_lengths[i], max_dist_neg)
+                ell.growth_rates[i] *= inhibition_factor # Wachstum hemmen
+
+        # Setze die finalen, geprüften Längen
+        ell.a, ell.b, ell.c = final_lengths
+        # Wichtig: set_cub() muss aufgerufen werden, um die Bounding Box zu aktualisieren
+        ell.set_cub()
 
     def t_step(N):
         """
@@ -283,10 +478,19 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         sc_fac = (time / nsteps) ** (1 / 3)  # scale factor for semi-axes during growth
         #print('Loop over ellipsoids:', i, time)
         for ellipsoid in Ellipsoids:
+            if mask_enforcement_mode == 'axis-wise-inhibited':
+                enforce_axis_wise_inhibited(ellipsoid, sc_fac)
+            else:   
             # grow the ellipsoid
-            ellipsoid.growth(sc_fac)
+                ellipsoid.growth(sc_fac)
             # Move the ellipsoid according to collision status
             ellipsoid.move(dt)
+            if mask_enforcement_mode == 'center-only':
+                apply_center_projection(ellipsoid)
+            elif mask_enforcement_mode == 'full-ellipsoid':
+                enforce_full_ellipsoid(ellipsoid)
+            elif mask_enforcement_mode == 'axis-wise':
+                enforce_axis_wise(ellipsoid)
             # Check for wall collision or create duplicates
             ell_dups = ellipsoid.wallCollision(sim_box, periodicity)
             dups.extend(ell_dups)
@@ -372,7 +576,8 @@ def calculateForce(Ellipsoids, sim_box, periodicity, k_rep=0.0, k_att=0.0):
 
 def packingRoutine(particle_data, periodic, nsteps, sim_box,
                    k_rep=0.0, k_att=0.0, fill_factor=None, poly=None,
-                   save_files=False, verbose=False):
+                   save_files=False, verbose=False, phase_mask_handler=None,
+                   mask_enforcement_mode='legacy', mask_enforcement_options=None):
     """
     Perform particle packing routine using particle generation and growth simulation
 
@@ -403,6 +608,15 @@ def packingRoutine(particle_data, periodic, nsteps, sim_box,
         Whether to save dump files during simulation (default False)
     verbose : bool, optional
         If True, prints detailed simulation output (default False)
+    phase_mask_handler : PhaseMaskHandler or None, optional
+        Used for restricting continuous seed generation via rejection sampling.
+    mask_enforcement_mode : str, optional
+        Enforcement mode. Supported: 'legacy' (no growth constraint),
+        'center-only' (project centers back into the allowed mask),
+        'full-ellipsoid' (hybrid SDF + surface checks), and
+        'axis-wise' (ray-marched axis limits).
+    mask_enforcement_options : dict or None, optional
+        Optional settings for mask enforcement modes.
 
     Returns
     -------
@@ -424,7 +638,7 @@ def packingRoutine(particle_data, periodic, nsteps, sim_box,
 
     print('    Creating particles from distribution statistics')
     # Create instances for particles
-    Particles = particle_generator(particle_data, sim_box, poly)
+    Particles = particle_generator(particle_data, sim_box, poly, phase_mask_handler=phase_mask_handler)
 
     # Growth of particle at each time step
     print('    Particle packing by growth simulation')
@@ -432,7 +646,10 @@ def packingRoutine(particle_data, periodic, nsteps, sim_box,
     particles, simbox = particle_grow(sim_box, Particles, periodic,
                                             nsteps,
                                             k_rep=k_rep, k_att=k_att, fill_factor=fill_factor,
-                                            dump=save_files, verbose=verbose)
+                                            dump=save_files, verbose=verbose,
+                                            phase_mask_handler=phase_mask_handler,
+                                            mask_enforcement_mode=mask_enforcement_mode,
+                                            mask_enforcement_options=mask_enforcement_options)
 
     # statistical evaluation of collisions
     if particles is not None:
