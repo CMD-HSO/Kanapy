@@ -188,6 +188,7 @@ class Ellipsoid(object):
         self.branches = []
         self.neighborlist = set()
         self.ncollision = 0
+        self.growth_rates = np.ones(3) # Growth rates along each axis, initialized to 1 (no growth)
         if points is None:
             self.inner = None
         else:
