@@ -57,11 +57,18 @@ class Microstructure(object):
         Path to a JSON or other input file to initialize the microstructure.
     name : str, default='Microstructure'
         Name of the microstructure
+    mask_source : str or numpy.ndarray, optional
+        Path to an external 3D phase mask (.npy) or an in-memory numpy array to restrict
+        grain positions and voxel assignments.
 
     Attributes
     ----------
     name : str
         Name of the microstructure
+    mask_source : str or numpy.ndarray or None
+        Source of the external phase mask (file path or array)
+    phase_mask_handler : PhaseMaskHandler or None
+        Handler object for the external phase mask logic
     nphases : int or None
         Number of phases in the microstructure
     ngrains : ndarray or None
@@ -107,8 +114,16 @@ class Microstructure(object):
     - Kanapy is tested for up to two phases; using more may yield unpredictable results
     """
 
-    def __init__(self, descriptor=None, file=None, name='Microstructure'):
+    def __init__(self, descriptor=None, file=None, name='Microstructure',
+                 mask_source=None, phase_mask_path=None, **kwargs):
         self.name = name
+        if mask_source is None and phase_mask_path is not None:
+            logging.warning('Parameter "phase_mask_path" is deprecated; use "mask_source" instead.')
+            mask_source = phase_mask_path
+        self.mask_source = mask_source
+        self.kwargs = kwargs
+        self.mask_enforcement_mode = kwargs.get('mask_enforcement_mode', 'legacy')
+        self.phase_mask_handler = None
         self.nphases = None
         self.ngrains = None
         self.nparticles = None
@@ -191,6 +206,8 @@ class Microstructure(object):
         - Assumes that `RVE_creator` and `Simulation_Box` are available and correctly configured.
         - If `self.precipit` is defined, an additional 'Matrix' phase is automatically
           added to preserve total volume fraction normalization.
+        - If an external phase mask is provided, the target volume fraction of the descriptor
+          is automatically overridden with the active fraction of the phase mask.
 
         Attributes Updated
         ------------------
@@ -210,10 +227,53 @@ class Microstructure(object):
         None
             Updates class attributes with the initialized RVE and simulation box.
         """
+        import copy
+        import numpy as np
+        
         if descriptor is None:
-            descriptor = self.descriptor
+            # We must make a deep copy if we are modifying it, to not mess up subsequent calls
+            descriptor = copy.deepcopy(self.descriptor)
+        else:
+            descriptor = copy.deepcopy(descriptor)
+            
         if type(descriptor) is not list:
             descriptor = [descriptor]
+
+        # Setup phase mask if defined
+        if self.mask_source is not None:
+            from kanapy.utils.phase_mask_handler import PhaseMaskHandler
+            
+            # Since RVE is not created yet, we have to look up the dimensions from the descriptor first
+            try:
+                rve_size = [descriptor[0]['RVE']['sideX'], descriptor[0]['RVE']['sideY'], descriptor[0]['RVE']['sideZ']]
+                rve_dim = [descriptor[0]['RVE']['Nx'], descriptor[0]['RVE']['Ny'], descriptor[0]['RVE']['Nz']]
+            except KeyError:
+                # raise error
+                raise KeyError('RVE dimensions not found in descriptor. Please ensure that the descriptor contains RVE information with keys "RVE" -> "sideX", "sideY", "sideZ", "Nx", "Ny", "Nz".')
+                
+            voxel_size = (rve_size[0] / rve_dim[0],
+                          rve_size[1] / rve_dim[1],
+                          rve_size[2] / rve_dim[2])
+                          
+            self.phase_mask_handler = PhaseMaskHandler(
+                mask_source=self.mask_source,
+                domain_shape=rve_dim, 
+                voxel_size=voxel_size,
+                grain_descriptor = descriptor,
+                boundary_softness=self.kwargs.get('boundary_softness', 0)
+            )
+
+            # Volumenskalierung vollautomatisch aus der Maske übernehmen
+            import numpy as np
+            active_fraction = float(np.sum(self.phase_mask_handler.mask)) / self.phase_mask_handler.mask.size
+            logging.info(f"Phase mask active: Overriding volume fraction. Active phase (1) = {active_fraction:.4f}, Background (0) = {(1.0 - active_fraction):.4f}")
+            
+            if len(descriptor) == 1 and 'Phase' in descriptor[0]:
+                self.phase_mask_handler.single_phase_mode = True
+                descriptor[0]['Phase']['Volume fraction'] = active_fraction
+                if active_fraction < 1.0:
+                    self.precipit = active_fraction
+                    self.nphases = 2
 
         # initialize RVE, including mesh dimensions and particle distribution
         self.rve = RVE_creator(descriptor, nsteps=nsteps)
@@ -226,7 +286,8 @@ class Microstructure(object):
 
     def pack(self, particle_data=None,
              k_rep=0.0, k_att=0.0, fill_factor=None,
-             poly=None, save_files=False, verbose=False):
+             poly=None, save_files=False, verbose=False, phase_mask_handler=None,
+             mask_enforcement_mode=None, mask_enforcement_options=None):
         """
         Pack particles into the simulation box according to the RVE settings.
 
@@ -246,6 +307,16 @@ class Microstructure(object):
             If True, saves packed particle data to files.
         verbose : bool, optional
             If True, prints progress and warnings during packing.
+        phase_mask_handler : PhaseMaskHandler or None, optional
+            Mask handler to reject invalid seed positions during generation.
+        mask_enforcement_mode : str or None, optional
+            Enforcement mode. Supported: 'legacy' (no growth constraint),
+            'center-only' (project centers back into the allowed mask),
+            'full-ellipsoid' (hybrid SDF + surface checks), and
+            'axis-wise' (ray-marched axis limits). If None, uses the default
+            set on the Microstructure instance.
+        mask_enforcement_options : dict or None, optional
+            Optional settings for mask enforcement modes.
 
         Returns
         -------
@@ -276,11 +347,19 @@ class Microstructure(object):
                   f'Packing up to particle volume fraction of {(100 * self.precipit):.1f}%.')
             if self.precipit > 0.65:
                 print('Overlap of particles will occur since volume fraction > 65%')
+        if phase_mask_handler is None:
+            phase_mask_handler = self.phase_mask_handler
+        if mask_enforcement_mode is None:
+            mask_enforcement_mode = self.mask_enforcement_mode
+
         self.particles, self.simbox = \
             packingRoutine(particle_data, self.rve.periodic,
                            self.rve.packing_steps, self.simbox,
                            k_rep=k_rep, k_att=k_att, fill_factor=fill_factor,
-                           poly=poly, save_files=save_files, verbose=verbose)
+                           poly=poly, save_files=save_files, verbose=verbose,
+                           phase_mask_handler=phase_mask_handler,
+                           mask_enforcement_mode=mask_enforcement_mode,
+                           mask_enforcement_options=mask_enforcement_options)
 
     def voxelize(self, particles=None, dim=None):
         """
@@ -314,6 +393,7 @@ class Microstructure(object):
         - Updates `self.mesh`, `self.ngrains`, `self.Ngr`, and `self.vf_vox`.
         - Logs warnings if phase volume fractions do not sum to 1.
         - Removes polyhedral grain geometries (`self.geometry`) after re-meshing to avoid inconsistencies.
+        - If an external phase mask is provided, any voxels outside the mask (mask=0) are forcibly assigned to the background phase.
         """
         if particles is None:
             particles = self.particles
@@ -332,7 +412,7 @@ class Microstructure(object):
         self.mesh.create_voxels(self.simbox)
 
         self.mesh = \
-            voxelizationRoutine(particles, self.mesh, self.nphases, prec_vf=self.precipit)
+            voxelizationRoutine(particles, self.mesh, self.nphases, prec_vf=self.precipit, phase_mask_handler=self.phase_mask_handler)
         if np.any(self.nparticles != self.mesh.ngrains_phase):
             logging.info(f'Number of grains per phase changed from {self.nparticles} to ' +
                          f'{list(self.mesh.ngrains_phase)} during voxelization.')
