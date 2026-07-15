@@ -555,6 +555,9 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
                 cluster_coords = np.array(np.where(labeled_array == cluster_id)).T # shape (N_cluster_voxels, 3)
                 cluster_size = len(cluster_coords)
                 #check cluster size
+                if cluster_size < 2:
+                    logging.warning(f'Cluster {cluster_id} is too small (size={cluster_size}), skipping.')
+                    continue
                 if cluster_size >= min_voxels:
                     # shape check, covariance matrix
                     cov_matrix = np.cov(cluster_coords, rowvar=False)
