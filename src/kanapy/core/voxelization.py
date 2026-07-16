@@ -61,7 +61,7 @@ def assign_voxels_to_ellipsoid(cooDict, Ellipsoids, voxel_dict, vf_target=None, 
         Target volume fraction of particles to be assigned (default is 1.0)
     phase_mask_handler : PhaseMaskHandler or None, optional
         If provided, pre-filters the dictionary of available free voxels based on
-        whether their geometry centers intersect the allowed Phase (1) in the Mask.
+        whether their geometry centers intersect the allowed Phase in the Mask.
     """
     print('    Assigning voxels to grains')
     if vf_target is None or vf_target > 1.0:
@@ -549,7 +549,7 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
             print(f' -> Minimum voxel count for new grains: {min_voxels} (based on target mean equivalent diameter {target_mean_deq}).')
             print(f' -> Voxel volume: {voxel_volume}, voxel size: {phase_mask_handler.voxel_size if phase_mask_handler is not None else "not specified"}.') 
             # shape tolerance
-            shape_tolerance = 0.5 # set hard coded value allows some flexibility in shape of clusters 1.0 perfect ellipsoid, but can be adjusted based on expected particle shapes
+            shape_tolerance = 0.6 # set hard coded value allows some flexibility in shape of clusters 1.0 perfect ellipsoid, but can be adjusted based on expected particle shapes
             new_grains_created = 0
             for cluster_id in range(1, num_features + 1):
                 cluster_coords = np.array(np.where(labeled_array == cluster_id)).T # shape (N_cluster_voxels, 3)
@@ -595,19 +595,18 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
                         new_grains_created += 1
             print(f' -> {new_grains_created} neue Körner generiert (Größen- & Form-Check bestanden).')
             # Step 2 Mahalanobis Distance and Penalty for left unassigned voxels
-            ind = np.nonzero(gr_arr == 0)[0] # Nur noch die kleinen Risse sind übrig
+            ind = np.nonzero(gr_arr == 0)[0] # get remaining unassigned voxels
             if len(ind) > 0:
                 print(f' -> Weise verbleibende {len(ind)} Voxel mit Nachbarschafts-Penalty zu.')
                 grid_3d = gr_arr.reshape(mesh.dim, order='C') # Update
                 
-                # Wir konvertieren das mesh.dim Tuple für einfachen Zugriff
                 nx, ny, nz = mesh.dim
                 
                 for iv in ind:
                     voxel_id = iv + 1
                     voxel_coord = mesh.vox_center_dict[voxel_id]
                     
-                    # Finde die Grain-IDs der direkten Nachbarn (3D)
+                    # FInd grain ids of direct neighbors in 3D grid
                     z = iv % nz
                     y = (iv // nz) % ny
                     x = iv // (ny * nz)
@@ -620,7 +619,7 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
                             if ngrain != 0:
                                 neighbor_grains.add(ngrain)
                     
-                    # Finde Kandidaten (die hier wachsen dürfen)
+                    #  Find candidate ellipsoids that are valid for this voxel based on phase mask
                     valid_ells = [e for e in Ellipsoids if phase_mask_handler is None or phase_mask_handler.is_valid_seed(*voxel_coord, phase=e.phasenum)]
                     
                     if not valid_ells:
@@ -632,23 +631,22 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
                         diff_local = diff_global.dot(e.rotation_matrix.T)
                         mahal_sq = (diff_local[0] / e.a)**2 + (diff_local[1] / e.b)**2 + (diff_local[2] / e.c)**2
                         
-                        # OPTION 2: DIE NACHBARSCHAFTS-PENALTY
+                        # OPTION 2: Neighbor-based penalty
                         if e.id in neighbor_grains:
-                            mahal_sq *= 0.1  # Starker Bonus: Korn ist direkt nebenan!
+                            mahal_sq *= 0.1  # Intense penalty reduction: voxel is adjacent to this grain -> prefer assignment
                         else:
-                            mahal_sq *= 10.0 # Harte Strafe: Korn ist weit weg -> verhindert "Schläuche"
+                            mahal_sq *= 10.0 # Intense penalty increase: voxel is not adjacent to this grain -> discourage assignment
                             
                         dst.append(mahal_sq)
                     
                     best_idx = np.argmin(dst)
                     best_grain = valid_ells[best_idx]
                     
-                    # Zuweisen
+                    # Assign voxel to best grain and update mesh.grain_dict
                     gr_arr[iv] = best_grain.id
                     mesh.grain_dict[best_grain.id].append(voxel_id)
-                    grid_3d[x, y, z] = best_grain.id # Direkt im 3D Gitter für den nächsten Voxel updaten!
+                    grid_3d[x, y, z] = best_grain.id # Update grid_3d to reflect assignment
 
-    # Update Gitter
     mesh.grains = np.reshape(gr_arr, mesh.dim, order='C')
     #         for iv in ind:
     #             voxel_id = iv + 1
