@@ -59,33 +59,62 @@ def particle_generator(particle_data, sim_box, poly, phase_mask_handler=None):
             max_attempts = 100000
             attempt = 0
             min_value = min([a, b, c]) # minimum distance from the mask surface to ensure the ellipsoid fits
-            while True:
-                x = random.uniform(a, sim_box.w - a)
-                y = random.uniform(b, sim_box.h - b)
-                z = random.uniform(c, sim_box.d - c)
-                
-                # if phase_mask_handler is None or phase_mask_handler.is_valid_seed(x, y, z, phase=particle['Phase']):
-                #     break
-                if phase_mask_handler is None:
-                    break # Ohne Maske nicht weiter testen, da ja sowieso alles gültig ist
-                elif phase_mask_handler is not None:
-                    dist = phase_mask_handler.signed_distance_at(x, y, z, phase=particle['Phase'], strict=True)
-                    if dist is not None and dist >= min_value:
-                        break # Perfekter Startpunkt gefunden!
-                attempt += 1
-                counter = 0 # counter for reducing min_value if no valid position is found after max_attempts
-                if attempt > max_attempts:
-                    print(f"Could not find a valid phase mask position for particle generation after {max_attempts} attempts.")
-                    print(f"Last attempted position: x={x}, y={y}, z={z}, phase={particle['Phase']}.")
-                    print(f"Minimum required distance from mask surface: {min_value}.")
-                    print(f"Reducing min_value to {min_value * 0.5} and retrying. Current distance from mask surface: {dist}.")
-                    min_value *= 0.5
-                    attempts = 0
-                    counter += 1
-                    if counter > 5:
-                        print("Could not find a valid position after multiple attempts. Exiting.")
-                        raise RuntimeError("Could not find a valid phase mask position for particle generation.")
-
+            if phase_mask_handler is not None:
+                counter = 0
+                while True:
+                    # 1. Get all safe voxel coordinates for the given phase and minimum distance
+                    safe_coords = phase_mask_handler.get_safe_voxel_coords(particle['Phase'], min_value)
+                    
+                    if len(safe_coords) > 0:
+                        # 2. Randomly select one of the safe coordinates
+                        base_x, base_y, base_z = random.choice(safe_coords)
+                        
+                        # 3. Sub-Voxel Jitter 
+                        # We add a small random offset within the voxel to avoid clustering at voxel centers
+                        vx, vy, vz = phase_mask_handler.voxel_size
+                        x = base_x + random.uniform(-0.5, 0.5) * vx
+                        y = base_y + random.uniform(-0.5, 0.5) * vy
+                        z = base_z + random.uniform(-0.5, 0.5) * vz
+                        break # Exit the loop since we found a valid position
+                        
+                    else:
+                        # 4. Fallback: Currently, no valid positions found. Reduce the minimum distance and retry.
+                        # This is a safety mechanism to avoid infinite loops in case the mask is too restrictive.
+                        min_value *= 0.5
+                        counter += 1
+                        if counter > 5:
+                            raise RuntimeError(f"No valid positions found for particle generation after multiple attempts. Last min_value: {min_value}.")
+                # while True:
+                #     x = random.uniform(a, sim_box.w - a)
+                #     y = random.uniform(b, sim_box.h - b)
+                #     z = random.uniform(c, sim_box.d - c)
+                    
+                #     # if phase_mask_handler is None or phase_mask_handler.is_valid_seed(x, y, z, phase=particle['Phase']):
+                #     #     break
+                #     if phase_mask_handler is None:
+                #         break # Ohne Maske nicht weiter testen, da ja sowieso alles gültig ist
+                #     elif phase_mask_handler is not None:
+                #         dist = phase_mask_handler.signed_distance_at(x, y, z, phase=particle['Phase'], strict=True)
+                #         if dist is not None and dist >= min_value:
+                #             break # Perfekter Startpunkt gefunden!
+                #     attempt += 1
+                #     counter = 0 # counter for reducing min_value if no valid position is found after max_attempts
+                #     if attempt > max_attempts:
+                #         print(f"Could not find a valid phase mask position for particle generation after {max_attempts} attempts.")
+                #         print(f"Last attempted position: x={x}, y={y}, z={z}, phase={particle['Phase']}.")
+                #         print(f"Minimum required distance from mask surface: {min_value}.")
+                #         print(f"Reducing min_value to {min_value * 0.5} and retrying. Current distance from mask surface: {dist}.")
+                #         min_value *= 0.5
+                #         attempts = 0
+                #         counter += 1
+                #         if counter > 5:
+                #             print("Could not find a valid position after multiple attempts. Exiting.")
+                #             raise RuntimeError("Could not find a valid phase mask position for particle generation.")
+            else:
+                while True:
+                    x = random.uniform(a, sim_box.w - a)
+                    y = random.uniform(b, sim_box.h - b)
+                    z = random.uniform(c, sim_box.d - c)
             if particle['Type'] == 'Free':
                 # For free particle definition, quaternion for rotation is given
                 quat = particle['Quaternion'][n]
