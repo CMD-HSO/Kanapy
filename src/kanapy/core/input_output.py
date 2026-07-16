@@ -49,7 +49,7 @@ def write_dump(Ellipsoids, sim_box):
         f.write('{0} {1}\n'.format(sim_box.back, sim_box.front))
         f.write(
             'ITEM: ATOMS id x y z AsphericalShapeX AsphericalShapeY AsphericalShapeZ OrientationX OrientationY ' +
-            'OrientationZ OrientationW\n')
+            'OrientationZ OrientationW Pattern\n')
         for ell in Ellipsoids:
             qw, qx, qy, qz = ell.quat
             f.write('{0} {1} {2} {3} {4} {5} {6} {7} {8} {9} {10} {11}\n'.format(
