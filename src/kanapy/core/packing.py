@@ -55,11 +55,10 @@ def particle_generator(particle_data, sim_box, poly, phase_mask_handler=None):
                 b = sf * particle['Minor_diameter1'][n]  # Semi-minor length 1
                 c = sf * particle['Minor_diameter2'][n]  # Semi-minor length 2
 
-            # Random placement for ellipsoids
-            max_attempts = 100000
-            attempt = 0
-            min_value = min([a, b, c]) # minimum distance from the mask surface to ensure the ellipsoid fits
+            # Placement for ellipsoids with phase mask
+            min_value = max([a, b, c])*1.05 # distance from the mask surface to ensure the ellipsoid fits
             if phase_mask_handler is not None:
+                max_attempts = 100000
                 counter = 0
                 while True:
                     # 1. Get all safe voxel coordinates for the given phase and minimum distance
@@ -76,13 +75,17 @@ def particle_generator(particle_data, sim_box, poly, phase_mask_handler=None):
                         y = base_y + random.uniform(-0.5, 0.5) * vy
                         z = base_z + random.uniform(-0.5, 0.5) * vz
                         break # Exit the loop since we found a valid position
-                        
+
                     else:
                         # 4. Fallback: Currently, no valid positions found. Reduce the minimum distance and retry.
                         # This is a safety mechanism to avoid infinite loops in case the mask is too restrictive.
-                        min_value *= 0.5
-                        counter += 1
-                        if counter > 5:
+                        # every 100 attempts, reduce the min_value to allow for more flexibility in placement
+                        if counter % 100 == 0 and counter > 0:
+                            min_value *= 0.9
+                            counter += 1
+                        else:
+                            counter += 1
+                        if counter > max_attempts:
                             raise RuntimeError(f"No valid positions found for particle generation after multiple attempts. Last min_value: {min_value}.")
                 # while True:
                 #     x = random.uniform(a, sim_box.w - a)
