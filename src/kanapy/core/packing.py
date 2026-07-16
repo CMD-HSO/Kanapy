@@ -188,12 +188,13 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         Mask handler used for optional mask-aware enforcement during growth.
     mask_enforcement_mode : str, optional
         Enforcement mode. Supported: 'legacy' (no growth constraint),
-        'center-only' (project centers back into the allowed mask),
-        'full-ellipsoid' (hybrid SDF + surface checks), and
-        'axis-wise' (ray-marched axis limits),
-        'axis-wise-inhibited' (ray-marched axis limits with early exit if center is outside mask).
-    mask_enforcement_options : dict or None, optional
-        Optional settings for mask enforcement modes.
+        currently under developing and testing:
+            'center-only' (project centers back into the allowed mask),
+            'full-ellipsoid' (hybrid SDF + surface checks), and
+            'axis-wise' (ray-marched axis limits),
+            'axis-wise-inhibited' (ray-marched axis limits with early exit if center is outside mask).
+        mask_enforcement_options : dict or None, optional
+            Optional settings for mask enforcement modes.
 
     Returns
     -------
@@ -271,7 +272,7 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
             ell.set_cub()
 
     def enforce_full_ellipsoid(ell):
-        # 1. Prüfe, wie nah das Zentrum an der Wand ist
+        # 1. check if the center is inside the mask. If not, project it back in.
         center_dist = phase_mask_handler.signed_distance_at(
             ell.x, ell.y, ell.z, phase=ell.phasenum, strict=True)
             
@@ -280,20 +281,20 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
             apply_center_projection(ell)
             return
 
-        # 2. Skaliere das Korn, falls es durch Wachstum zu groß für den Abstand zur Wand wurde
+        # 2. scale the ellipsoid if any of its axes exceed the distance to the mask surface
         max_axis = max(ell.a, ell.b, ell.c)
         if max_axis > center_dist:
-            # Korn berührt die Wand! 
-            # -> Größe exakt auf den Abstand zur Wand kappen
-            scale = (center_dist * 0.99) / max_axis # 0.99 als kleiner Sicherheitspuffer
+            # Ellipsoid is too large for the distance to the mask surface. Scale it down.
+            # -> scale the ellipsoid so that its largest axis is just inside the mask surface
+            scale = (center_dist * 0.99) / max_axis # 0.99 to ensure it's slightly inside
             ell.a *= scale
             ell.b *= scale
             ell.c *= scale
             ell.set_cub()
             
-            # -> WICHTIG: Stoppe die Bewegung in Richtung der Wand!
-            # Wir "frieren" das Korn stark ein, damit die Abstoßung der anderen es 
-            # nicht ins Ping-Pong zwingt.
+            # -> Important: stop the ellipsoid's motion to prevent it from being pushed out again in the next step
+            # Freezing the ellipsoid's motion is crucial to avoid it being pushed out of the mask in subsequent iterations. 
+            # This ensures that the ellipsoid remains within the valid region defined by the phase mask.
             ell.speedx *= 0.05
             ell.speedy *= 0.05
             ell.speedz *= 0.05
@@ -303,7 +304,6 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         step_size = ray_step
         if step_size is None:
             step_size = float(np.min(phase_mask_handler.voxel_size))
-
         axes = ell.rotation_matrix
         center = ell.get_pos()
         lengths = [ell.a, ell.b, ell.c]
@@ -316,17 +316,11 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
                 center[0], center[1], center[2], -direction, phase=ell.phasenum,
                 max_distance=axis_len, step_size=step_size, max_steps=ray_max_steps)
             lengths[idx] = min(axis_len, max_pos, max_neg)
-
         if (lengths[0], lengths[1], lengths[2]) != (ell.a, ell.b, ell.c):
             ell.a, ell.b, ell.c = lengths
             ell.set_cub()
     def enforce_axis_wise_inhibited(ell, sc_fac):
-        """
-        Anisotropic growth with constraint axis-wise based on ray-marched limits, with early exit if center is outside mask
-
-        """
         apply_center_projection(ell)
-        
         step_size = ray_step
         if step_size is None:
             step_size = float(np.min(phase_mask_handler.voxel_size))
@@ -334,7 +328,7 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         center = ell.get_pos()
         axes = ell.rotation_matrix
         
-        # Berechne potenziell neue Längen basierend auf globalem Wachstum und individueller Rate
+        # calculate the potential lengths based on the original dimensions and scaling factor
         potential_lengths = np.array([ell.oria, ell.orib, ell.oric]) * sc_fac
         inhibited_lengths = potential_lengths * ell.growth_rates
         
@@ -343,24 +337,24 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         for i in range(3):
             direction = axes[i]
             
-            # Prüfe, ob die positive Richtung die Maske verletzen würde
+            # Check if the positive direction violates the mask
             if not phase_mask_handler.is_valid_seed(*(center + direction * inhibited_lengths[i]), phase=ell.phasenum):
                 max_dist_pos = phase_mask_handler.ray_march_distance(*center, direction, phase=ell.phasenum, max_distance=inhibited_lengths[i], step_size=step_size)
                 final_lengths[i] = min(final_lengths[i], max_dist_pos)
-                ell.growth_rates[i] *= inhibition_factor # Wachstum hemmen
+                ell.growth_rates[i] *= inhibition_factor # reduce growth rate due to inhibition
             else:
-                # Wachstum langsam wieder erlauben, wenn kein Kontakt besteht
+                # If the positive direction is valid, we can slightly increase the growth rate to encourage growth in that direction
                 ell.growth_rates[i] = min(1.0, ell.growth_rates[i] * recovery_factor)
 
-            # Prüfe, ob die negative Richtung die Maske verletzen würde
+            # Check if the negative direction violates the mask
             if not phase_mask_handler.is_valid_seed(*(center - direction * inhibited_lengths[i]), phase=ell.phasenum):
                 max_dist_neg = phase_mask_handler.ray_march_distance(*center, -direction, phase=ell.phasenum, max_distance=inhibited_lengths[i], step_size=step_size)
                 final_lengths[i] = min(final_lengths[i], max_dist_neg)
-                ell.growth_rates[i] *= inhibition_factor # Wachstum hemmen
+                ell.growth_rates[i] *= inhibition_factor # reduce growth rate due to inhibition
 
-        # Setze die finalen, geprüften Längen
+        # Set the final lengths of the ellipsoid based on the inhibited growth
         ell.a, ell.b, ell.c = final_lengths
-        # Wichtig: set_cub() muss aufgerufen werden, um die Bounding Box zu aktualisieren
+        # Important: Update the cuboid representation of the ellipsoid after modifying its axes
         ell.set_cub()
 
     def t_step(N):
@@ -510,6 +504,7 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         sc_fac = (time / nsteps) ** (1 / 3)  # scale factor for semi-axes during growth
         #print('Loop over ellipsoids:', i, time)
         for ellipsoid in Ellipsoids:
+            #ä Some enforcement options are still in testing state, except 'legacy' which is the default behavior
             if mask_enforcement_mode == 'axis-wise-inhibited':
                 enforce_axis_wise_inhibited(ellipsoid, sc_fac)
             else:   
