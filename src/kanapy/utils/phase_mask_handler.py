@@ -1,10 +1,10 @@
 # -*- coding: utf-8 -*-
 """
-Class to handle phase masks for seeding in the Kanapy framework.
+Class to handle phase masks for particle seeding in the Kanapy framework.
 It loads a 3D mask from a .npy file, verifies its dimensions against the simulation domain,
 and provides methods to check if a given coordinate is within the allowed phase for seeding. 
 
-@author: Rene Zandomeni, CMD-IDEeP, Univeristy of applied Sciences Offenburg
+@author: Rene Zandomeni, CMD-IDEeP, Univeristy of Applied Sciences Offenburg
 """
 import os
 import numpy as np
@@ -14,7 +14,6 @@ import hashlib
 
 class PhaseMaskHandler:
     """
-    Define a class for handling phase masks in the context of microstructure generation and analysis.
 
     This class provides functionality to load and manage a 3D phase mask 
     from an external .npy file, which can be used to restrict grain positions
@@ -24,14 +23,14 @@ class PhaseMaskHandler:
     ----------
     mask_source : str or numpy.ndarray
         Path to the .npy file containing the phase mask, or a 3D numpy array in memory.
-        The array should contain phase IDs (e.g., 0 for matrix, 1 for particles).
+        The array should contain phase IDs (e.g., 0 for phase 1, 1 for phase 2).
     domain_shape : tuple of int
         The expected shape of the simulation domain (nx, ny, nz) in voxels. The loaded mask will be
         resampled if its shape does not match this domain shape.
     voxel_size : tuple of float
         The physical size of each voxel in the x, y, and z directions (vx, vy, vz).
     grain_descriptor : dict or None, optional
-        A descriptor for the statistical grain properties obtained from EBSD/KNPY.
+        A descriptor for the statistical grain properties obtained from EBSD.
     origin : tuple of float, optional
         The physical coordinates of the origin of the simulation domain (ox, oy, oz).
         Default is (0.0, 0.0, 0.0).
@@ -54,7 +53,7 @@ class PhaseMaskHandler:
     voxel_size : tuple of float
         The physical size of each voxel in the x, y, and z directions.
     grain_descriptor : dict or None
-        Descriptor for the statistical grain properties obtained from EBSD/KNPY.
+        Descriptor for the statistical grain properties obtained from EBSD.
     origin : tuple of float
         The physical coordinates of the origin of the simulation domain.
     boundary_softness : int
@@ -74,6 +73,8 @@ class PhaseMaskHandler:
     - The class can be extended to support more than two phases by using different integer values in the mask and managing them in the `phase_masks` dictionary.
     """
     def __init__(self, mask_source, domain_shape, voxel_size, grain_descriptor=None, origin=(0.0, 0.0, 0.0), boundary_softness=0):
+        '''Initializes the PhaseMaskHandler with the provided parameters and loads the phase mask.'''
+
         self.mask_source = mask_source
         self.domain_shape = tuple(domain_shape)
         self.voxel_size = voxel_size
@@ -387,3 +388,28 @@ class PhaseMaskHandler:
         py = center[1] + offset[1]
         pz = center[2] + offset[2]
         return (px, py, pz), inside
+
+    def get_safe_voxel_coords(self, phase, min_distance):
+        """
+        Returns a list of voxel coordinates that are at least `min_distance` away from the phase boundary.
+        The coordinates are returned in physical units (x, y, z) rather than voxel indices.
+        """
+        query_phase = self._resolve_phase(phase)
+        if query_phase not in self.phase_masks:
+            return []
+
+        # Get the signed distance field for the specified phase
+        sdf_array = self._get_signed_distance_field(query_phase)
+
+        # Find all voxel indices where the signed distance is greater than or equal to the minimum distance
+        valid_indices = np.argwhere(sdf_array >= min_distance)
+        if len(valid_indices) == 0:
+            return []    
+        # Convert voxel indices to physical coordinates (x, y, z) in the center of each voxe
+        coords = np.array([ self.voxel_index_to_coord_center(tuple(idx)) for idx in valid_indices ])
+
+        # Add the origin offset to the coordinates if the origin is defined
+        if hasattr(self, 'origin') and self.origin is not None:
+            coords += self.origin
+            
+        return coords
