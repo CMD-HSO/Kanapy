@@ -9,6 +9,7 @@ and provides methods to check if a given coordinate is within the allowed phase 
 import os
 import numpy as np
 import scipy.ndimage as ndi
+from skimage.transform import resize
 import logging
 import hashlib
 
@@ -172,11 +173,13 @@ class PhaseMaskHandler:
             
         if mask.shape != self.domain_shape:
             logging.info(f"Phase mask shape {mask.shape} differs from domain shape {self.domain_shape}. Resampling mask...")
-            # Berechne die Zoom-Faktoren für alle 3 Achsen
-            zoom_factors = [n / float(o) for n, o in zip(self.domain_shape, mask.shape)]
-            # order=1 bedeutet trilineare Interpolation (Vorteil: glättet die Kanten einer groben Maske)
-            mask_resampled = ndi.zoom(mask, zoom_factors, order=1)
-            # Maske wieder auf binär (0 und 1) schwellenwerten
+            mask_resampled = resize(
+                mask.astype(float), 
+                self.domain_shape, 
+                order=1,        
+                anti_aliasing=True,
+                mode='reflect'
+            )
             mask = (mask_resampled >= 0.5).astype(np.int8)
             
         unique_vals = np.unique(mask)
