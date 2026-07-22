@@ -16,37 +16,37 @@ import hashlib
 class PhaseMaskHandler:
     """
 
-    This class provides functionality to load and manage a 3D phase mask 
-    from an external .npy file, which can be used to restrict grain positions
-    and voxel assignments during microstructure generation.
+    Helper class for loading, normalizing, querying, and projecting a 3D phase mask.
+
+    The handler is used by the legacy Kanapy workflow to constrain particle seeding
+    and voxel assignment. It is not a growth engine; it provides mask queries,
+    signed-distance utilities, and projection helpers around an already loaded mask.
 
     Parameters
     ----------
     mask_source : str or numpy.ndarray
-        Path to the .npy file containing the phase mask, or a 3D numpy array in memory.
-        The array should contain phase IDs (e.g., 0 for phase 1, 1 for phase 2).
+        Path to a .npy file containing the phase mask, or a 3D numpy array in memory.
+        The array may be binary or contain phase identifiers.
     domain_shape : tuple of int
-        The expected shape of the simulation domain (nx, ny, nz) in voxels. The loaded mask will be
+        Shape of the simulation domain (nx, ny, nz) in voxels. The loaded mask is
         resampled if its shape does not match this domain shape.
     voxel_size : tuple of float
         The physical size of each voxel in the x, y, and z directions (vx, vy, vz).
     grain_descriptor : dict or None, optional
-        A descriptor for the statistical grain properties obtained from EBSD.
+        Descriptor for the statistical grain properties obtained from EBSD.
     origin : tuple of float, optional
         The physical coordinates of the origin of the simulation domain (ox, oy, oz).
         Default is (0.0, 0.0, 0.0).
     boundary_softness : int, optional
-        The number of voxels by which to expand the allowed seeding region around the boundaries of the mask.
-        This can help to avoid issues with seeding too close to the edges of the allowed regions
-        Default is 0 (no expansion).
+        Number of voxels used to expand allowed regions via morphological dilation.
+        Default is 0.
     
-        
     Attributes
     ----------
     mask : np.ndarray
         The loaded and possibly resampled phase mask as a 3D numpy array.
     phase_masks : dict
-        A dictionary mapping phase integers to boolean masks indicating allowed seeding regions for each phase.
+        Dictionary mapping phase integers to boolean masks indicating allowed regions.
     mask_source : str or numpy.ndarray
         The source of the phase mask (file path or in-memory array).
     domain_shape : tuple of int
@@ -58,20 +58,20 @@ class PhaseMaskHandler:
     origin : tuple of float
         The physical coordinates of the origin of the simulation domain.
     boundary_softness : int
-        The number of voxels by which to expand the allowed seeding region around the boundaries of the mask.
+        The number of voxels by which to expand the allowed regions around the mask boundaries.
     single_phase_mode : bool
-        A flag indicating whether the mask is being used in single phase mode (True) or multi
-        phase mode (False). In single phase mode, the mask is interpreted as defining one phase (e.g., particles)
-        with the complementary phase (e.g., matrix) automatically defined as the inverse of the mask.
+        Flag indicating whether the mask is used in single-phase mode. In that mode,
+        phase 0 is mapped to mask phase 1 and the complementary phase is mapped to 0.
     
 
     Notes
     -----
-    - The class assumes that the phase mask is binary (0 and 1) where 0 typically represents the matrix phase and 1 represents the particle phase.
-    - If the loaded mask contains values other than 0 and 1, they will be treated as 1 (allowed phase).     
-      A matrix phase is automatically added with a complementary fraction (1 - vf)
-    - The `is_valid_seed` method checks if a given coordinate falls within the allowed phase for seeding, taking into account the specified phase and any boundary softness.
-    - The class can be extended to support more than two phases by using different integer values in the mask and managing them in the `phase_masks` dictionary.
+    - Masks are loaded from disk or memory and resampled to the target grid when needed.
+    - If the loaded mask contains values other than 0 and 1, they are renumbered to a compact phase index set starting at 0.
+    - `is_valid_seed` clamps coordinates to the domain grid and checks whether the corresponding voxel belongs to the requested phase.
+    - `get_safe_voxel_coords` returns voxel centers with sufficient signed-distance clearance from the phase boundary.
+    - `project_to_valid_point` and `project_to_valid_center` are used by the more advanced mask-enforcement helpers.
+    - Signed-distance fields, gradients, and nearest-allowed indices are cached per phase for repeated queries.
     """
     def __init__(self, mask_source, domain_shape, voxel_size, grain_descriptor=None, origin=(0.0, 0.0, 0.0), boundary_softness=0):
         '''Initializes the PhaseMaskHandler with the provided parameters and loads the phase mask.'''
