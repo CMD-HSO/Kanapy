@@ -114,10 +114,9 @@ def particle_generator(particle_data, sim_box, poly, phase_mask_handler=None):
                 #             print("Could not find a valid position after multiple attempts. Exiting.")
                 #             raise RuntimeError("Could not find a valid phase mask position for particle generation.")
             else:
-                while True:
-                    x = random.uniform(a, sim_box.w - a)
-                    y = random.uniform(b, sim_box.h - b)
-                    z = random.uniform(c, sim_box.d - c)
+                x = random.uniform(a, sim_box.w - a)
+                y = random.uniform(b, sim_box.h - b)
+                z = random.uniform(c, sim_box.d - c)
             if particle['Type'] == 'Free':
                 # For free particle definition, quaternion for rotation is given
                 quat = particle['Quaternion'][n]
