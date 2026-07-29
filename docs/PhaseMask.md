@@ -1,5 +1,11 @@
 # Documentation: Phase Mask Handler in Kanapy
 
+## Workflow Overview
+
+![Phase Mask Handler Workflow](./figs/Phasemask_workflow_graph_abstract.png)
+
+
+
 ## Abstract and Scientific Motivation
 
 The realistic rendering of synthetic representative volume elements (RVEs) is critical for microstructure-sensitive mechanical simulations, particularly in crystal plasticity finite element methods (CPFEM). Current tools either accurately capture specific phase topologies (e.g., using spatial correlation functions) or accurately reproduce polycrystalline crystallographic texture and log-normal grain size distributions, but rarely both. 
@@ -17,7 +23,7 @@ $$ \mathcal{L} = \sum_{i=1}^{n_\mathrm{des}}\lambda_i \left\|\mathbf{D}_i^{\text
 
 ### 1.2 Kanapy
 Kanapy is a Python-based open-source tool for RVE generation from EBSD data [Kanapy](https://github.com/ICAMS/Kanapy/blob/master/README.md). It relies on the **Particle Packing of Ellipsoids**, placing non-overlapping geometries (ellipsoids or Voronoi seeds). 
-*Limitation:* While grain geometries and crystallographic orientations are robustly mapped, phase assignments natively default to stochastic placement distributions. The presented integration bridges this gap by imposing the `MCRpy` topology as a constraining boundary condition upon Kanapy's RSA expansion logic. Here the reader is referred to the extension of Kanapy (as modified fork [Kanapy@CMD-HSO](https://github.com/CMD-HSO/Kanapy.git)) to include phase mask enforcement, which is described in detail in the following sections. The reader is also referred to the [Zandomeni, Zhao, et al., Microstructure modeling, Reconstruction, Duplex Stainless Steel, Representative Volume Elements]() for a exemplary study of the newly developed methodology based on a phase-banded duplex stainless steel microstructure. For a secondary study based on the phase-banded duplex stainless steel microstructure in the context of the necessity of the 3D spatial phase distribution in the context of hydrogen embrittlement and diffusion, the reader is referred to [Zhao, Zandomeni, et al., Influence of hydrogen and microstructure on the low cycle fatigue behavior of a duplex stainless steel]()
+*Limitation:* While grain geometries and crystallographic orientations are robustly mapped, phase assignments natively default to stochastic placement distributions. The presented integration bridges this gap by imposing the `MCRpy` topology as a constraining boundary condition upon Kanapy's RSA expansion logic. Here the reader is referred to the extension of Kanapy (as modified fork [Kanapy@CMD-HSO](https://github.com/CMD-HSO/Kanapy.git)) to include phase mask enforcement, which is described in detail in the following sections. The reader is also referred to the [Zandomeni, Zhao, et al., Microstructure generation of phase banded duplex steels for micromechanical modeling]() for a exemplary study of the newly developed methodology based on a phase-banded duplex stainless steel microstructure. For a secondary study based on the phase-banded duplex stainless steel microstructure in the context of the necessity of the 3D spatial phase distribution in the context of hydrogen embrittlement and diffusion, the reader is referred to [Zhao, Zandomeni, et al., Influence of hydrogen and microstructure on the low cycle fatigue behavior of a duplex stainless steel]()
 
 ---
 
