@@ -18,7 +18,7 @@ This document outlines a novel methodology scheme that couples the [**MCRpy**](h
 
 ### 1.1 MCRpy
 [MCRpy](https://github.com/mcrpy) reconstructs 3D microstructures matching 2D orthogonal slices or specific spatial correlation targets using stochastic optimization logic (e.g., Simulated Annealing). The objective function minimizes the difference between the descriptors $D_i$ (e.g., Two-Point Correlations, Lineal Path) of the generated and target structures:
-$$ \mathcal{L} = \sum_{i=1}^{n_\mathrm{des}}\lambda_i \left\|\mathbf{D}_i^{\text{sim}} - {\mathbf{D}}^{\text{target}}_i \right\|^2$$
+$\mathcal{L} = \sum_{i=1}^{n_\mathrm{des}}\lambda_i \left\|\mathbf{D}_i^{\text{sim}} - {\mathbf{D}}^{\text{target}}_i \right\|^2$
 *Outcome:* A optimized microstructure array $\mathbf{M}^\mathrm{opt}$ defining the phase state at each spatial coordinate. It excels at yielding complex, contiguous macroscopic forms (e.g., phase bands) but lacks intra-grain crystallographic sub-divisions. For detailed explanation about the MCRpy algorithm, as well as installation instructions, please refer to the [MCRpy README.md](https://github.com/NEFM-TUDresden/MCRpy/blob/main/README.md) repository and its associated documentation. For gerneral background on the mathematical basis of microstructure reconstruction, please refer to [Seibert et al., Microstructure Characterization and Reconstruction in Python: MCRpy](https://doi.org/10.1007/s40192-022-00273-4) and to [Seibert et al., Two-stage 2D-to-3D reconstruction of realistic microstructures: Implementation and numerical validation by effective properties](https://doi.org/10.1016/j.cma.2023.116098) .
 
 ### 1.2 Kanapy
@@ -37,7 +37,7 @@ This document describes the implementation that is actually present in the code 
 4. apply the mask again during voxelization,
 5. assign excluded voxels to the background phase.
 
-The newer growth-enforcement branches in the code base are not part of the legacy path and are not the focus of this document.
+The growth-enforcement options in the code base are still under developmentand are not part of the legacy path or in the focus of this document.
 
 ### 2.1 Core Components
 
@@ -68,7 +68,6 @@ Relevant methods in the legacy path are:
 
 - `is_valid_seed(x, y, z, phase)` resolves the requested phase, maps the coordinate to a voxel index, and checks the boolean phase mask at that index.
 - `get_safe_voxel_coords(phase, min_distance)` uses a signed-distance field to return voxel centers whose distance to the phase boundary is at least `min_distance`.
-- `project_to_valid_point(...)` and `project_to_valid_center(...)` are helper routines for the experimental mask-enforcement branches, not the default legacy flow.
 
 The phase resolution is also important:
 
