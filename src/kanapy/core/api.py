@@ -122,7 +122,7 @@ class Microstructure(object):
             mask_source = phase_mask_path
         self.mask_source = mask_source
         self.kwargs = kwargs
-        self.mask_enforcement_mode = kwargs.get('mask_enforcement_mode', 'legacy')
+        self.mask_enforcement_mode = kwargs.get('mask_enforcement_mode', 'standard')
         self.phase_mask_handler = None
         self.nphases = None
         self.ngrains = None
@@ -310,7 +310,7 @@ class Microstructure(object):
         phase_mask_handler : PhaseMaskHandler or None, optional
             Mask handler to reject invalid seed positions during generation.
         mask_enforcement_mode : str or None, optional
-            Enforcement mode. Supported: 'legacy' (no growth constraint),
+            Enforcement mode. Supported: 'standard' (no growth constraint),
             'center-only' (project centers back into the allowed mask),
             'full-ellipsoid' (hybrid SDF + surface checks), and
             'axis-wise' (ray-marched axis limits). If None, uses the default

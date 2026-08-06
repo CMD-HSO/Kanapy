@@ -156,7 +156,7 @@ def particle_generator(particle_data, sim_box, poly, phase_mask_handler=None):
 def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
                   k_rep=0.0, k_att=0.0, fill_factor=None,
                   dump=False, verbose=False, phase_mask_handler=None,
-                  mask_enforcement_mode='legacy', mask_enforcement_options=None):
+                  mask_enforcement_mode='standard', mask_enforcement_options=None):
     """
     Perform recursive particle growth and collision detection within the
     simulation box. Initializes an :class:`entities.Octree` instance and
@@ -186,7 +186,7 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
     phase_mask_handler : PhaseMaskHandler or None, optional
         Mask handler used for optional mask-aware enforcement during growth.
     mask_enforcement_mode : str, optional
-        Enforcement mode. Supported: 'legacy' (no growth constraint),
+        Enforcement mode. Supported: 'standard' (no growth constraint),
         currently under developing and testing:
             'center-only' (project centers back into the allowed mask),
             'full-ellipsoid' (hybrid SDF + surface checks), and
@@ -211,8 +211,8 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
 
     mask_enforcement_mode = mask_enforcement_mode.lower()
     if phase_mask_handler is None:
-        mask_enforcement_mode = 'legacy'
-    valid_modes = {'legacy', 'center-only', 'full-ellipsoid', 'axis-wise', 'axis-wise-inhibited'}
+        mask_enforcement_mode = 'standard'
+    valid_modes = {'standard', 'center-only', 'full-ellipsoid', 'axis-wise', 'axis-wise-inhibited'}
     if mask_enforcement_mode not in valid_modes:
         raise ValueError(f'Unknown mask_enforcement_mode: {mask_enforcement_mode}. Supported: {sorted(valid_modes)}')
     options = mask_enforcement_options or {}
@@ -503,7 +503,7 @@ def particle_grow(sim_box, Ellipsoids, periodicity, nsteps,
         sc_fac = (time / nsteps) ** (1 / 3)  # scale factor for semi-axes during growth
         #print('Loop over ellipsoids:', i, time)
         for ellipsoid in Ellipsoids:
-            #ä Some enforcement options are still in testing state, except 'legacy' which is the default behavior
+            #ä Some enforcement options are still in testing state, except 'standard' which is the default behavior
             if mask_enforcement_mode == 'axis-wise-inhibited':
                 enforce_axis_wise_inhibited(ellipsoid, sc_fac)
             else:   
@@ -603,7 +603,7 @@ def calculateForce(Ellipsoids, sim_box, periodicity, k_rep=0.0, k_att=0.0):
 def packingRoutine(particle_data, periodic, nsteps, sim_box,
                    k_rep=0.0, k_att=0.0, fill_factor=None, poly=None,
                    save_files=False, verbose=False, phase_mask_handler=None,
-                   mask_enforcement_mode='legacy', mask_enforcement_options=None):
+                   mask_enforcement_mode='standard', mask_enforcement_options=None):
     """
     Perform particle packing routine using particle generation and growth simulation
 
@@ -637,7 +637,7 @@ def packingRoutine(particle_data, periodic, nsteps, sim_box,
     phase_mask_handler : PhaseMaskHandler or None, optional
         Used for restricting continuous seed generation via rejection sampling.
     mask_enforcement_mode : str, optional
-        Enforcement mode. Supported: 'legacy' (no growth constraint),
+        Enforcement mode. Supported: 'standard' (no growth constraint),
         'center-only' (project centers back into the allowed mask),
         'full-ellipsoid' (hybrid SDF + surface checks), and
         'axis-wise' (ray-marched axis limits).

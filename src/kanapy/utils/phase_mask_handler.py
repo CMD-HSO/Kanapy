@@ -18,7 +18,7 @@ class PhaseMaskHandler:
 
     Helper class for loading, normalizing, querying, and projecting a 3D phase mask.
 
-    The handler is used by the legacy Kanapy workflow to constrain particle seeding
+    The handler is used by the standard Kanapy workflow to constrain particle seeding
     and voxel assignment. It is not a growth engine; it provides mask queries,
     signed-distance utilities, and projection helpers around an already loaded mask.
 
