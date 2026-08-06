@@ -67,7 +67,7 @@ def renumber_grain_ids(grain_elements, grain_orient, grain_phase=None):
     return new_grain_elements, new_grain_orient, new_grain_phase, mapping
 
 def write_nodes_elements(output_dir, meshname, nodes, elements, return_arrays=False):
-    outdir = os.path.join(output_dir, "DREAM3DData")
+    outdir = os.path.join(output_dir, "RVEData")
     if not return_arrays:
         os.makedirs(outdir, exist_ok=True)
     base = os.path.join(outdir, meshname)
@@ -94,7 +94,7 @@ def write_losalamos_ori(output_dir, meshname, nodes, elements,
                         phase_elements=None, ialloy=None, 
                         return_arrays=False): # NEU: Flag hinzugefügt
 
-    outdir = os.path.join(output_dir, "DREAM3DData")
+    outdir = os.path.join(output_dir, "RVEData")
     
     # Ordner nur erstellen, wenn wir wirklich eine Datei schreiben wollen
     if not return_arrays:
@@ -312,4 +312,4 @@ def export_to_HSO(nodes_dict, output_dir, filename, grain_dict, voxel_dict,grain
     write_nodes_elements(output_dir, meshname, nodes, elements, return_arrays=False)
     write_losalamos_ori(output_dir, meshname, nodes_dict, elements, grain_elements, grain_orient, grain_phase_elements,ialloy, return_arrays=False)
 
-    print(f"HSO / Los Alamos Input für {meshname} geschrieben nach {output_dir}/DREAM3DData")
+    print(f"HSO / Los Alamos Input für {meshname} geschrieben nach {output_dir}/RVEData")
