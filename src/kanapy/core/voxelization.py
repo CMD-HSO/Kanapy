@@ -641,59 +641,14 @@ def voxelizationRoutine(Ellipsoids, mesh, nphases, prec_vf=None, phase_mask_hand
                     
                     best_idx = np.argmin(dst)
                     best_grain = valid_ells[best_idx]
-                    
-                    # Assign voxel to best grain and update mesh.grain_dict
-                    gr_arr[iv] = best_grain.id
-                    mesh.grain_dict[best_grain.id].append(voxel_id)
-                    grid_3d[x, y, z] = best_grain.id # Update grid_3d to reflect assignment
+                    # If periodicity==True and best_grain is a duplicate id has string added to ID, so we need to get the original grain id 
+                    grain_id = int(best_grain.duplicate) if best_grain.duplicate is not None else int(best_grain.id)
+                    # Assign voxel to the original grain id so periodic duplicates do not leak string ids into the mesh
+                    gr_arr[iv] = grain_id
+                    mesh.grain_dict[grain_id].append(voxel_id)
+                    grid_3d[x, y, z] = grain_id # Update grid_3d to reflect assignment
 
     mesh.grains = np.reshape(gr_arr, mesh.dim, order='C')
-    #         for iv in ind:
-    #             voxel_id = iv + 1
-    #             voxel_coord = mesh.vox_center_dict[voxel_id]
-    #             # 1. Filtere alle Ellipsoide heraus, die an dieser Stelle überhaupt wachsen dürfen!
-    #             # Ein Austenit-Korn darf kein Voxel schlucken, das tief im Ferrit-Gebiet liegt.
-    #             valid_ells = []
-    #             for e in Ellipsoids:
-    #                 if phase_mask_handler is None or phase_mask_handler.is_valid_seed(voxel_coord[0], voxel_coord[1], voxel_coord[2], phase=e.phasenum):
-    #                     valid_ells.append(e)
-    #             if len(valid_ells) == 0:
-    #                 continue # Voxel bleibt 0!
-    #             # Find nearest ellipsoid bounding box center with euklidian distzance and assign voxel to it
-    #             # dst = [np.linalg.norm(voxel_coord - e.get_pos()) for e in Ellipsoids]
-    #             # closest_idx = np.argmin(dst)
-    #             # neuer test mit Mahalanobis distance for ellipsoids with different aspect ratios
-    #             # d = sqrt((xlokasl/a)^2 + (ylokal/b)^2 + (zlokal/c)^2) where lokal is the vector from voxel to ellipsoid center in local ellipsoid coordinates and a,b,c are the half axes of the ellipsoid
-    #             dst = []
-    #             for e in valid_ells:
-    #                 # global vector to ellipsoid center
-    #                 diff_global = voxel_coord - e.get_pos()
-    #                 # bring to local ellipsoid coordinates rotation matrix is orthogonal so inverse is transpose
-    #                 diff_local = diff_global.dot(e.rotation_matrix.T)
-    #                 # normalize coordinates to current half axes
-    #                 diff_norm = diff_local / np.array([e.a, e.b, e.c])
-    #                 # length of this vector is the Mahalanobis distance to the ellipsoid surface
-    #                 dist_metric = np.linalg.norm(diff_norm)
-    #                 dst.append(dist_metric)
-    #             closest_idx = np.argmin(dst)
-
-    #             closest_grain = valid_ells[closest_idx]
-    #             closest_grain_id = closest_grain.id
-                
-    #             gr_arr[iv] = closest_grain_id
-    #             if closest_grain_id in mesh.grain_dict:
-    #                 mesh.grain_dict[closest_grain_id].append(voxel_id)
-    #             else:
-    #                 mesh.grain_dict[closest_grain_id] = [voxel_id]
-    #             closest_grain.inside_voxels.append(voxel_id)
-    #         ind = np.nonzero(gr_arr == 0)[0] # recount empty
-    #     elif prec_vf is None and phase_mask_handler is None:
-    #         for iv in ind:
-    #             gr_arr[iv] = gr_arr[iv-1]  # assign voxel to neighbor grain
-    #             print(f'Warning: Assigned voxel {iv} to grain {gr_arr[iv-1]}.')
-    # mesh.grains = np.reshape(gr_arr, mesh.dim, order='C')
-
-
     # generate array of voxelized structure with phase numbers
     # and dict of phase numbers for each grain
     # empty voxels will get phase number 1 and be assigned to grain with key 0
