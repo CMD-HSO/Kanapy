@@ -4,7 +4,8 @@ Class to handle phase masks for particle seeding in the Kanapy framework.
 It loads a 3D mask from a .npy file, verifies its dimensions against the simulation domain,
 and provides methods to check if a given coordinate is within the allowed phase for seeding. 
 
-@author: Rene Zandomeni, CMD-IDEeP, Univeristy of Applied Sciences Offenburg
+Authors: Rene Zandomeni, 
+IDEeP, Offenburg University of Applied Sciences, Germany
 """
 import os
 import numpy as np
