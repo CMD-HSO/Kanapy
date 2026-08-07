@@ -73,7 +73,7 @@ outpath = f"./examples/phasemask/res_phasemask/" # path to the output folder for
 os.makedirs(outpath, exist_ok=True) # create the output folder if it does not exist
 
 ebsd_path = f"./your_ebsd_data.ctf" # path to the EBSD data file
-ebsd_path = r"D:\02_FatDplxH2\09_DataFusion_StrainPart\EBSD\1150\1150_CS_raw.ctf"
+
 ms_deq_list = [[3,30],[3,30]] # min max cut off for the equivalent diameter of the grains in microns for each phase
 
 if 'small' in phase_mask_path:
