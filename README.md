@@ -1,3 +1,55 @@
+[![image](https://zenodo.org/badge/DOI/10.5281/zenodo.21820808.svg)](https://doi.org/10.5281/zenodo.21820808)
+## Phase Mask Extension
+![](docs/figs/Phasemask_workflow_graph_abstract.png)
+- **Phase Mask Extension Authors:** René Zandomeni, Thomas Seifert  
+- **Organization:** [IDEeP](https://www.hs-offenburg.de/forschung/institute/ideep) /
+  [Offenburg University of Applied Sciences](https://www.hs-offenburg.de/en), Germany
+
+This repository is a development fork of the original
+[Kanapy](https://github.com/ICAMS/Kanapy) project developed at
+ICAMS / Ruhr University Bochum.
+
+This fork of Kanapy v6.5.3 includes an additional Phase Mask workflow
+for generating multiphase synthetic microstructures with prescribed
+spatial phase distributions.
+
+The extension introduces phase mask aware particle initialization and
+voxelization while preserving the original Kanapy workflow.
+
+If no phase mask is provided, Kanapy behaves unchanged.
+
+For referencing the Phase Mask Extension and a detailed description of the Phase Mask methodology, implementation
+details, and usage examples, see:
+
+- Documentation: [Phase Mask Extension Documentation](docs/PhaseMask.md)
+- GitHub repository for ongoing development: [Kanapy Phase Mask Extension GitHub](https://github.com/CMD-HSO/Kanapy.git)
+- Archive of the Phase Mask extension on Zenodo: [https://doi.org/10.5281/zenodo.21820808](https://doi.org/10.5281/zenodo.21820808)
+
+## Phase Mask Extension Features
+- Phase mask constrained generation of spatially distributed multiphase
+  microstructures (see [Phase Mask documentation](docs/PhaseMask.md)).
+
+## Phase Mask Extension Version history
+- v6.5-phase-mask.0: Initial release of the Phase Mask extension for Kanapy v6.5.3, including phase-mask-aware particle initialization and voxelization. 
+
+## Citation of the Phase Mask Extension:
+The preferred way to cite the Phase Mask extension is:
+``` bibtex
+@article{Zandomeni2026,
+    doi = {10.5281/zenodo.21820808},
+    url = {https://doi.org/10.5281/zenodo.21820808},
+    author = {Rene Zandomeni and Thomas Seifert},
+    title = {Kanapy Phase Mask Extension: Phase-masked synthetic microstructure generation},
+    journal = {Zenodo},
+    year = {2026}
+    }
+```
+<br>
+
+---
+---
+# Original Kanapy
+
 [![image](https://zenodo.org/badge/DOI/10.5281/zenodo.3662366.svg)](https://doi.org/10.5281/zenodo.3662366)
 [![image](https://joss.theoj.org/papers/10.21105/joss.01732/status.svg)](https://doi.org/10.21105/joss.01732)
 [![Anaconda-Server Badge](https://anaconda.org/conda-forge/kanapy/badges/platforms.svg)](https://anaconda.org/conda-forge/kanapy)
