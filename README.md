@@ -9,7 +9,7 @@ This repository is a development fork of the original
 [Kanapy](https://github.com/ICAMS/Kanapy) project developed at
 ICAMS / Ruhr University Bochum.
 
-This fork of Kanapy v6.5.3 includes an additional Phase Mask workflow
+This fork of Kanapy v6.5 includes an additional Phase Mask workflow
 for generating multiphase synthetic microstructures with prescribed
 spatial phase distributions.
 
@@ -30,7 +30,7 @@ details, and usage examples, see:
   microstructures (see [Phase Mask documentation](docs/PhaseMask.md)).
 
 ## Phase Mask Extension Version history
-- v6.5-phase-mask.0: Initial release of the Phase Mask extension for Kanapy v6.5.3, including phase-mask-aware particle initialization and voxelization. 
+- v6.5-phase-mask.0: Initial release of the Phase Mask extension for Kanapy v6.5, including phase-mask-aware particle initialization and voxelization. 
 
 ## Citation of the Phase Mask Extension:
 The preferred way to cite the Phase Mask extension is:
